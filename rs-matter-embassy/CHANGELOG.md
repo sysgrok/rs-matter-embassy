@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [?.??.?] - ????-??-??
+* New: the node sizes the `openthread` resources: `OtMatterResources` takes the sizes as const generics, which default to the `OT_*_DEFAULT` constants, and `EmbassyThreadNetwork`, `EmbassyAnyNetwork` and `OtNetContext` take the resources type (`OtMatterResourcesAccess`), e.g. `EmbassyThreadNetwork<ThreadNetworks, OtMatterResources<1, 4096>>`
+  * Breaking: where Rust does not infer them, the defaults have to be named, e.g. `<OtNetContext>::new()`
+* New: the node sizes the Matter-over-TCP buffers of `embassy-net` the same way: `EnetMatterTcpBuffers` takes the sizes as const generics, which default to the `ENET_*_DEFAULT` constants, and `EmbassyEthNetwork`, `EmbassyWifiNetwork`, `EmbassyAnyNetwork` and `EmbassyNetContext` take the buffers type (`EnetMatterTcpBuffersAccess`)
+  * Breaking: `ENET_MATTER_TCP_RX_BUF_SIZE` and `ENET_MATTER_TCP_TX_BUF_SIZE` are now `ENET_MATTER_TCP_RX_BUF_SIZE_DEFAULT` and `ENET_MATTER_TCP_TX_BUF_SIZE_DEFAULT`
 * New: `OtStackId` and `EnetStackId`, which name the native stacks of `OtNetStack` and `EnetStack`: a task run with `NetStack::run_native`, such as a `UserTask`, gets the `OpenThread` instance or the `embassy-net` interface, e.g. for TCP sockets of its own
 * New: TCP sockets over OpenThread for the application, behind the `openthread-tcp` feature (`EmbassyThread::with_tcp`)
   * Breaking: on the `openthread` with TCP support (esp-rs/openthread#133, from its `main` until its release), which creates OpenThread with `OpenThread::new_with`

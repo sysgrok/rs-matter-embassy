@@ -6,7 +6,8 @@ use embassy_net::driver::Driver;
 use embassy_net::Pool;
 
 use crate::enet::{create_enet_stack, EnetNetif, EnetPool, EnetStack};
-use crate::eth::{remove_iface, EmbassyNetContext};
+use crate::enet::{EnetMatterTcpBuffers, EnetMatterTcpBuffersAccess};
+use crate::eth::{remove_iface, EmbassyNetContext, EnetContextRef};
 use crate::matter::crypto::Rng;
 use crate::matter::dm::clusters::gen_diag::InterfaceTypeEnum;
 use crate::matter::dm::clusters::net_comm::NetCtl;
@@ -33,18 +34,27 @@ pub mod rp_wifi;
 
 /// The network of a `MatterStack` that runs Wifi with [`EmbassyWifi`]: the networks store
 /// `S`, and the contexts of `embassy-net` and of the BLE controller, which the stack holds
-/// so that they can be statically allocated.
-pub struct EmbassyWifiNetwork<S = WifiNetworks>(PhantomData<fn() -> S>);
+/// so that they can be statically allocated. The Matter-over-TCP buffers of the `embassy-net`
+/// context are `B`: an `EnetMatterTcpBuffers` of the sizes the node needs.
+pub struct EmbassyWifiNetwork<S = WifiNetworks, B = EnetMatterTcpBuffers>(
+    PhantomData<fn() -> (S, B)>,
+);
 
-impl<S> StackNetwork for EmbassyWifiNetwork<S>
+impl<S, B> StackNetwork for EmbassyWifiNetwork<S, B>
 where
     S: WifiStackNetwork<Context = ()>,
+    B: EnetMatterTcpBuffersAccess,
 {
     type Store = S::Store;
-    type Context = EmbassyGatt<EmbassyNetContext>;
+    type Context = EmbassyGatt<EmbassyNetContext<B>>;
 }
 
-impl<S> WifiStackNetwork for EmbassyWifiNetwork<S> where S: WifiStackNetwork<Context = ()> {}
+impl<S, B> WifiStackNetwork for EmbassyWifiNetwork<S, B>
+where
+    S: WifiStackNetwork<Context = ()>,
+    B: EnetMatterTcpBuffersAccess,
+{
+}
 
 /// The radio of a pre-existing, already created Wifi driver, network controller and BLE controller,
 /// rather than one which creates them when the Matter stack needs them.
@@ -143,7 +153,7 @@ where
     /// - `rand` - The random number generator
     /// - `use_ble_random_addr` - Whether to use a random BLE address
     /// - `stack` - The Matter stack
-    pub fn new<const B: usize, S, E>(
+    pub fn new<const B: usize, S, E, M>(
         radio: T,
         pool: &'static mut P,
         rand: R,
@@ -151,8 +161,9 @@ where
         stack: &'a MatterStack<'a, B, S, E>,
     ) -> Self
     where
-        S: StackNetwork<Context = EmbassyGatt<EmbassyNetContext>>,
+        S: StackNetwork<Context = EmbassyGatt<EmbassyNetContext<M>>>,
         E: Embedding,
+        M: EnetMatterTcpBuffersAccess,
     {
         Self::wrap(
             radio,
@@ -165,14 +176,17 @@ where
     }
 
     /// Wrap the `EmbassyWifi` type around a Wifi radio and a network context.
-    pub const fn wrap(
+    pub const fn wrap<M>(
         radio: T,
         pool: &'static mut P,
         rand: R,
         use_ble_random_addr: bool,
-        context: &'a EmbassyNetContext,
+        context: &'a EmbassyNetContext<M>,
         ble_context: &'a BtpGattContext,
-    ) -> Self {
+    ) -> Self
+    where
+        M: EnetMatterTcpBuffersAccess,
+    {
         Self {
             radio,
             runner: EnetWifiRunner::new(pool, rand, use_ble_random_addr, context, ble_context),
@@ -197,7 +211,7 @@ pub struct EnetWifiRunner<'a, R, P: 'static> {
     use_ble_random_addr: bool,
     #[cfg(feature = "tcp")]
     tcp_config: &'a TcpConfig,
-    context: &'a EmbassyNetContext,
+    context: EnetContextRef<'a>,
     ble_context: &'a BtpGattContext,
 }
 
@@ -209,20 +223,23 @@ where
     const DEFAULT_TCP_CONFIG: TcpConfig = TcpConfig::new();
 
     /// Create a new instance of the `EnetWifiRunner` type.
-    pub const fn new(
+    pub const fn new<M>(
         pool: &'static mut P,
         rand: R,
         use_ble_random_addr: bool,
-        context: &'a EmbassyNetContext,
+        context: &'a EmbassyNetContext<M>,
         ble_context: &'a BtpGattContext,
-    ) -> Self {
+    ) -> Self
+    where
+        M: EnetMatterTcpBuffersAccess,
+    {
         Self {
             pool: EnetPool::new(pool),
             rand,
             use_ble_random_addr,
             #[cfg(feature = "tcp")]
             tcp_config: &Self::DEFAULT_TCP_CONFIG,
-            context,
+            context: context.parts(),
             ble_context,
         }
     }
@@ -280,10 +297,10 @@ where
         let _iface_guard = scopeguard::guard(iface, remove_iface);
 
         #[cfg(feature = "tcp")]
-        let net_stack = EnetStack::new_with_tcp(
+        let net_stack = EnetStack::new_with_tcp_slots(
             iface,
-            &self.context.tcp.tcp_buffers,
-            &self.context.tcp.matter_tcp_buffers,
+            self.context.tcp_buffers,
+            self.context.matter_tcp_buffers,
             self.tcp_config,
         );
         #[cfg(not(feature = "tcp"))]
@@ -332,10 +349,10 @@ where
         let _iface_guard = scopeguard::guard(iface, remove_iface);
 
         #[cfg(feature = "tcp")]
-        let net_stack = EnetStack::new_with_tcp(
+        let net_stack = EnetStack::new_with_tcp_slots(
             iface,
-            &self.context.tcp.tcp_buffers,
-            &self.context.tcp.matter_tcp_buffers,
+            self.context.tcp_buffers,
+            self.context.matter_tcp_buffers,
             self.tcp_config,
         );
         #[cfg(not(feature = "tcp"))]

@@ -1,9 +1,9 @@
 use core::marker::PhantomData;
 use core::pin::pin;
 
+use openthread::{Capabilities, OpenThread, Radio};
 #[cfg(feature = "openthread-tcp")]
-use openthread::OtTcpResources;
-use openthread::{Capabilities, OpenThread, OtOptions, Radio};
+use openthread::{OtOptions, OtTcpResources};
 
 use rs_matter::dm::clusters::icd_mgmt::{Icd, IcdNetParams};
 use rs_matter::persist::KvBlobStoreAccess;
@@ -15,8 +15,9 @@ use crate::matter::error::Error;
 use crate::matter::utils::futures::{select4, Coalesce};
 use crate::matter::utils::init::{init, Init};
 use crate::matter::utils::sync::IfMutex;
+use crate::ot::parts::OtMatterParts;
 use crate::ot::{radio_to_matter_err, to_matter_err, OtNetCtl, OtNetStack, OtPersist};
-use crate::ot::{OtMatterResources, OtMdns, OtNetif};
+use crate::ot::{OtMatterResources, OtMatterResourcesAccess, OtMdns, OtNetif};
 use crate::stack::ble::GattPeripheral;
 use crate::stack::network::{Embedding, StackNetwork, ThreadStackNetwork};
 use crate::stack::wireless::{
@@ -33,18 +34,27 @@ pub mod nrf;
 
 /// The network of a `MatterStack` that runs Thread with [`EmbassyThread`]: the networks store
 /// `S`, and the contexts of `openthread` and of the BLE controller, which the stack holds
-/// so that they can be statically allocated.
-pub struct EmbassyThreadNetwork<S = ThreadNetworks>(PhantomData<fn() -> S>);
+/// so that they can be statically allocated. The `openthread` resources are `R`: an
+/// [`OtMatterResources`] of the sizes the node needs.
+pub struct EmbassyThreadNetwork<S = ThreadNetworks, R = OtMatterResources>(
+    PhantomData<fn() -> (S, R)>,
+);
 
-impl<S> StackNetwork for EmbassyThreadNetwork<S>
+impl<S, R> StackNetwork for EmbassyThreadNetwork<S, R>
 where
     S: ThreadStackNetwork<Context = ()>,
+    R: OtMatterResourcesAccess,
 {
     type Store = S::Store;
-    type Context = EmbassyGatt<OtNetContext>;
+    type Context = EmbassyGatt<OtNetContext<R>>;
 }
 
-impl<S> ThreadStackNetwork for EmbassyThreadNetwork<S> where S: ThreadStackNetwork<Context = ()> {}
+impl<S, R> ThreadStackNetwork for EmbassyThreadNetwork<S, R>
+where
+    S: ThreadStackNetwork<Context = ()>,
+    R: OtMatterResourcesAccess,
+{
+}
 
 /// The radio of a pre-existing, already created Thread radio and BLE controller,
 /// rather than one which creates them when the Matter stack needs them.
@@ -123,7 +133,7 @@ pub struct EmbassyThread<'a, T, K, R> {
 
 impl<'a, T, K, R> EmbassyThread<'a, T, K, R> {
     /// Create a new instance of the `EmbassyThread` type.
-    pub fn new<const B: usize, S, E>(
+    pub fn new<const B: usize, S, E, M>(
         radio: T,
         rand: R,
         ieee_eui64: [u8; 8],
@@ -132,8 +142,9 @@ impl<'a, T, K, R> EmbassyThread<'a, T, K, R> {
         use_ble_random_addr: bool,
     ) -> Self
     where
-        S: StackNetwork<Context = EmbassyGatt<OtNetContext>>,
+        S: StackNetwork<Context = EmbassyGatt<OtNetContext<M>>>,
         E: Embedding,
+        M: OtMatterResourcesAccess,
     {
         Self::wrap(
             radio,
@@ -147,15 +158,18 @@ impl<'a, T, K, R> EmbassyThread<'a, T, K, R> {
     }
 
     /// Wrap a Thread radio with the given parameters.
-    pub fn wrap(
+    pub fn wrap<M>(
         radio: T,
         rand: R,
         ieee_eui64: [u8; 8],
         kv: K,
-        context: &'a OtNetContext,
+        context: &'a OtNetContext<M>,
         ble_context: &'a BtpGattContext,
         use_ble_random_addr: bool,
-    ) -> Self {
+    ) -> Self
+    where
+        M: OtMatterResourcesAccess,
+    {
         Self {
             radio,
             runner: OtThreadRunner::new(
@@ -203,34 +217,43 @@ impl<'a, T, K, R> EmbassyThread<'a, T, K, R> {
     }
 }
 
-/// A network context for the `EmbassyThread` type.
-pub struct OtNetContext {
-    resources: IfMutex<OtMatterResources>,
+/// A network context for the `EmbassyThread` type, with the `openthread` resources `R`.
+pub struct OtNetContext<R = OtMatterResources> {
+    resources: IfMutex<R>,
 }
 
-impl OtNetContext {
+impl<R> OtNetContext<R>
+where
+    R: OtMatterResourcesAccess,
+{
     /// Create a new instance of the `OtNetContext` type.
     pub const fn new() -> Self {
         Self {
-            resources: IfMutex::new(OtMatterResources::new()),
+            resources: IfMutex::new(R::INIT),
         }
     }
 
     /// Return an in-place initializer for the `OtNetContext` type.
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            resources <- IfMutex::init(OtMatterResources::init()),
+            resources <- IfMutex::init(R::init()),
         })
     }
 }
 
-impl Default for OtNetContext {
+impl<R> Default for OtNetContext<R>
+where
+    R: OtMatterResourcesAccess,
+{
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Embedding for OtNetContext {
+impl<R> Embedding for OtNetContext<R>
+where
+    R: OtMatterResourcesAccess,
+{
     const INIT: Self = Self::new();
 
     fn init() -> impl Init<Self> {
@@ -246,7 +269,8 @@ pub struct OtThreadRunner<'a, K, R> {
     ieee_eui64: [u8; 8],
     rand: R,
     kv: K,
-    context: &'a OtNetContext,
+    /// The resources of the context, without their sizes.
+    resources: &'a IfMutex<dyn OtMatterParts>,
     ble_context: &'a BtpGattContext,
     use_ble_random_addr: bool,
     icd: Option<&'a Icd>,
@@ -256,19 +280,22 @@ pub struct OtThreadRunner<'a, K, R> {
 
 impl<'a, K, R> OtThreadRunner<'a, K, R> {
     /// Create a new instance of the `OtThreadRunner` type.
-    pub const fn new(
+    pub const fn new<M>(
         rand: R,
         ieee_eui64: [u8; 8],
         kv: K,
-        context: &'a OtNetContext,
+        context: &'a OtNetContext<M>,
         ble_context: &'a BtpGattContext,
         use_ble_random_addr: bool,
-    ) -> Self {
+    ) -> Self
+    where
+        M: OtMatterResourcesAccess,
+    {
         Self {
             ieee_eui64,
             rand,
             kv,
-            context,
+            resources: &context.resources,
             ble_context,
             use_ble_random_addr,
             icd: None,
@@ -309,10 +336,10 @@ where
         R: Radio,
         A: ThreadTask,
     {
-        let mut resources = self.context.resources.lock().await;
-        let resources = &mut *resources;
+        let mut resources = self.resources.lock().await;
+        let parts = resources.parts();
 
-        let persister = OtPersist::new(&mut resources.settings_buf, &self.kv);
+        let persister = OtPersist::new(parts.settings_buf, &self.kv);
         persister.load()?;
 
         let mut settings = persister.settings();
@@ -320,9 +347,7 @@ where
 
         let radio_caps = radio.init().await.map_err(radio_to_matter_err)?;
 
-        let options = OtOptions::new()
-            .udp(&mut resources.udp)
-            .srp(&mut resources.srp);
+        let options = parts.options;
         #[cfg(feature = "openthread-tcp")]
         let options = match self.tcp.as_deref_mut() {
             Some(tcp) => tcp.add(options),
@@ -334,15 +359,15 @@ where
             &radio_caps,
             &mut rand,
             &mut settings,
-            &mut resources.ot,
+            parts.ot,
             options,
         )
         .map_err(to_matter_err)?;
 
-        let net_ctl = OtNetCtl::new(ot.clone(), &resources.scan_results);
+        let net_ctl = OtNetCtl::new(ot.clone(), parts.scan_results);
         let net_stack = OtNetStack::new(ot.clone());
         let netif = OtNetif::new(ot.clone());
-        let mut mdns = OtMdns::new(ot.clone(), &mut resources.mdns_buf);
+        let mut mdns = OtMdns::new(ot.clone(), parts.mdns_buf);
 
         if let Some(icd) = self.icd {
             configure_sed(&ot, icd)?;
@@ -382,10 +407,10 @@ where
         G: GattPeripheral,
         A: ThreadCoexTask,
     {
-        let mut resources = self.context.resources.lock().await;
-        let resources = &mut *resources;
+        let mut resources = self.resources.lock().await;
+        let parts = resources.parts();
 
-        let persister = OtPersist::new(&mut resources.settings_buf, &self.kv);
+        let persister = OtPersist::new(parts.settings_buf, &self.kv);
         persister.load()?;
 
         let mut settings = persister.settings();
@@ -393,9 +418,7 @@ where
 
         let radio_caps = radio.init().await.map_err(radio_to_matter_err)?;
 
-        let options = OtOptions::new()
-            .udp(&mut resources.udp)
-            .srp(&mut resources.srp);
+        let options = parts.options;
         #[cfg(feature = "openthread-tcp")]
         let options = match self.tcp.as_deref_mut() {
             Some(tcp) => tcp.add(options),
@@ -407,15 +430,15 @@ where
             &radio_caps,
             &mut rand,
             &mut settings,
-            &mut resources.ot,
+            parts.ot,
             options,
         )
         .map_err(to_matter_err)?;
 
-        let net_ctl = OtNetCtl::new(ot.clone(), &resources.scan_results);
+        let net_ctl = OtNetCtl::new(ot.clone(), parts.scan_results);
         let net_stack = OtNetStack::new(ot.clone());
         let netif = OtNetif::new(ot.clone());
-        let mut mdns = OtMdns::new(ot.clone(), &mut resources.mdns_buf);
+        let mut mdns = OtMdns::new(ot.clone(), parts.mdns_buf);
 
         if let Some(icd) = self.icd {
             configure_sed(&ot, icd)?;

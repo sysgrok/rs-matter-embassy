@@ -2,7 +2,6 @@
 //! UDP: `EnetStack` - a `NetStack` trait implementation for `embassy-net`
 
 use core::cell::Cell;
-#[cfg(feature = "tcp")]
 use core::cell::UnsafeCell;
 use core::future::{ready, Future};
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -30,7 +29,6 @@ use crate::matter::transport::network::{Address, NetworkMulticast, NetworkReceiv
 #[cfg(feature = "tcp")]
 use crate::matter::transport::MAX_RX_BUF_SIZE;
 use crate::matter::utils::futures::select;
-#[cfg(feature = "tcp")]
 use crate::matter::utils::init::{init, init_array_from_fn, zeroed, Init, UnsafeCellInit};
 use crate::matter::utils::storage::Vec;
 use crate::matter::utils::sync::blocking::Mutex;
@@ -41,6 +39,7 @@ use crate::matter::utils::timers::{Duration, Timer};
 #[cfg(feature = "tcp")]
 use crate::stack::net::NetTcpStack;
 use crate::stack::net::{NativeStackId, NativeTask, NetSocket, NetStack};
+use crate::stack::network::Embedding;
 #[cfg(feature = "tcp")]
 use crate::stack::tcp::{
     TcpConfig, TcpKeepAlive, TcpNetwork, TcpNetworkBuffers, TcpNetworkRead, TcpNetworkSocket,
@@ -52,10 +51,16 @@ pub mod net {
     pub use ::embassy_net::*;
 }
 
-/// The maximum number of Matter-over-TCP sockets (`SLOTS = 1` active + `1` accepted while the
-/// active one is still there, so that a new connection can evict it).
-#[cfg(feature = "tcp")]
-const ENET_MAX_TCP_SOCKETS: usize = 2;
+/// The default number of Matter-over-TCP sockets in [`EnetMatterTcpBuffers`] (`SLOTS = 1`
+/// active + `1` accepted while the active one is still there, so that a new connection can
+/// evict it).
+pub const ENET_MAX_TCP_SOCKETS_DEFAULT: usize = 2;
+
+/// The default RX buffer size per Matter-over-TCP socket in [`EnetMatterTcpBuffers`].
+pub const ENET_MATTER_TCP_RX_BUF_SIZE_DEFAULT: usize = 1024;
+
+/// The default TX buffer size per Matter-over-TCP socket in [`EnetMatterTcpBuffers`].
+pub const ENET_MATTER_TCP_TX_BUF_SIZE_DEFAULT: usize = 1024;
 
 /// The storage of the `embassy-net` stack that `EnetStack` runs over.
 ///
@@ -420,9 +425,24 @@ impl<'a> EnetStack<'a> {
 
     /// Create a new `EnetStack` instance with Matter-over-TCP enabled.
     #[cfg(feature = "tcp")]
-    pub fn new_with_tcp(
+    pub fn new_with_tcp<B>(
         iface: Iface<'a>,
-        tcp_buffers: &'a EnetMatterTcpBuffers,
+        tcp_buffers: &'a B,
+        matter_tcp_buffers: &'a EnetMatterTcpTransportBuffers,
+        tcp_config: &'a TcpConfig,
+    ) -> Self
+    where
+        B: EnetMatterTcpBuffersAccess,
+    {
+        Self::new_with_tcp_slots(iface, tcp_buffers, matter_tcp_buffers, tcp_config)
+    }
+
+    /// Create a new `EnetStack` instance with Matter-over-TCP enabled, over TCP buffers of
+    /// any sizes.
+    #[cfg(feature = "tcp")]
+    pub(crate) fn new_with_tcp_slots(
+        iface: Iface<'a>,
+        tcp_buffers: &'a dyn slots::EnetTcpSlots,
         matter_tcp_buffers: &'a EnetMatterTcpTransportBuffers,
         tcp_config: &'a TcpConfig,
     ) -> Self {
@@ -501,44 +521,70 @@ impl<'a> NetStack for EnetStack<'a> {
     }
 }
 
-/// RX buffer size per Matter-over-TCP socket in `EnetMatterTcpBuffers`.
-#[cfg(feature = "tcp")]
-pub const ENET_MATTER_TCP_RX_BUF_SIZE: usize = 1024;
-/// TX buffer size per Matter-over-TCP socket in `EnetMatterTcpBuffers`.
-#[cfg(feature = "tcp")]
-pub const ENET_MATTER_TCP_TX_BUF_SIZE: usize = 1024;
-
-/// Static TCP socket buffers reserved for Matter-over-TCP.
-#[cfg(feature = "tcp")]
-pub struct EnetMatterTcpBuffers {
-    taken: Mutex<Cell<[bool; ENET_MAX_TCP_SOCKETS]>>,
-    slots: [UnsafeCell<EnetTcpSlot>; ENET_MAX_TCP_SOCKETS],
+/// Static TCP socket buffers reserved for Matter-over-TCP: `SOCKETS` sockets, each with an RX
+/// buffer of `RX` bytes and a TX buffer of `TX` bytes. Used with the `tcp` feature only.
+pub struct EnetMatterTcpBuffers<
+    const SOCKETS: usize = ENET_MAX_TCP_SOCKETS_DEFAULT,
+    const RX: usize = ENET_MATTER_TCP_RX_BUF_SIZE_DEFAULT,
+    const TX: usize = ENET_MATTER_TCP_TX_BUF_SIZE_DEFAULT,
+> {
+    taken: Mutex<Cell<[bool; SOCKETS]>>,
+    slots: [UnsafeCell<EnetTcpSlot<RX, TX>>; SOCKETS],
 }
 
-#[cfg(feature = "tcp")]
-impl EnetMatterTcpBuffers {
+impl<const SOCKETS: usize, const RX: usize, const TX: usize> EnetMatterTcpBuffers<SOCKETS, RX, TX> {
     #[allow(clippy::declare_interior_mutable_const)]
-    const SLOT: UnsafeCell<EnetTcpSlot> = UnsafeCell::new(EnetTcpSlot::new());
+    const SLOT: UnsafeCell<EnetTcpSlot<RX, TX>> = UnsafeCell::new(EnetTcpSlot::new());
 
     /// Create a new `EnetMatterTcpBuffers` instance.
     pub const fn new() -> Self {
         Self {
-            taken: Mutex::new(Cell::new([false; ENET_MAX_TCP_SOCKETS])),
-            slots: [Self::SLOT; ENET_MAX_TCP_SOCKETS],
+            taken: Mutex::new(Cell::new([false; SOCKETS])),
+            slots: [Self::SLOT; SOCKETS],
         }
     }
 
     /// Return an in-place initializer for `EnetMatterTcpBuffers`.
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            taken: Mutex::new(Cell::new([false; ENET_MAX_TCP_SOCKETS])),
+            taken: Mutex::new(Cell::new([false; SOCKETS])),
             slots <- init_array_from_fn(|_| UnsafeCell::init(EnetTcpSlot::init())),
         })
     }
+}
 
-    /// Take a free TCP slot, which stays taken until the returned `EnetTcpSlotRef` is dropped.
+impl<const SOCKETS: usize, const RX: usize, const TX: usize> Default
+    for EnetMatterTcpBuffers<SOCKETS, RX, TX>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The Matter-over-TCP buffers of the stack, whatever their sizes: an
+/// [`EnetMatterTcpBuffers`], which is the only type implementing it.
+pub trait EnetMatterTcpBuffersAccess: Embedding + slots::EnetTcpSlots + 'static {}
+
+impl<const SOCKETS: usize, const RX: usize, const TX: usize> EnetMatterTcpBuffersAccess
+    for EnetMatterTcpBuffers<SOCKETS, RX, TX>
+{
+}
+
+impl<const SOCKETS: usize, const RX: usize, const TX: usize> Embedding
+    for EnetMatterTcpBuffers<SOCKETS, RX, TX>
+{
+    const INIT: Self = Self::new();
+
+    fn init() -> impl Init<Self> {
+        Self::init()
+    }
+}
+
+impl<const SOCKETS: usize, const RX: usize, const TX: usize> slots::EnetTcpSlots
+    for EnetMatterTcpBuffers<SOCKETS, RX, TX>
+{
     #[allow(clippy::mut_from_ref)]
-    fn take(&self) -> Option<(EnetTcpSlotRef<'_>, &mut EnetTcpSlot)> {
+    fn take(&self) -> Option<(usize, &mut [u8], &mut [u8])> {
         let index = self.taken.lock(|taken| {
             let mut slots = taken.get();
             let index = slots.iter().position(|taken| !taken)?;
@@ -550,38 +596,48 @@ impl EnetMatterTcpBuffers {
         })?;
 
         // SAFETY: The slot is marked as taken, so no other reference to it exists
-        // until `EnetTcpSlotRef` gives it back.
+        // until `give_back`.
         let slot = unsafe { &mut *self.slots[index].get() };
 
-        Some((
-            EnetTcpSlotRef {
-                buffers: self,
-                index,
-            },
-            slot,
-        ))
+        Some((index, &mut slot.rx, &mut slot.tx))
+    }
+
+    fn give_back(&self, index: usize) {
+        self.taken.lock(|taken| {
+            let mut slots = taken.get();
+            slots[index] = false;
+            taken.set(slots);
+        });
     }
 }
 
-#[cfg(feature = "tcp")]
-impl Default for EnetMatterTcpBuffers {
-    fn default() -> Self {
-        Self::new()
+/// How the TCP stack takes the slots of an [`EnetMatterTcpBuffersAccess`], without their
+/// sizes. Private, so that only `EnetMatterTcpBuffers` implements
+/// [`EnetMatterTcpBuffersAccess`].
+pub(crate) mod slots {
+    // Without the `tcp` feature, nothing takes the slots.
+    #[cfg_attr(not(feature = "tcp"), allow(dead_code))]
+    pub trait EnetTcpSlots {
+        /// Take a free slot: its index and its RX and TX buffers, which stay taken until
+        /// [`give_back`](Self::give_back).
+        #[allow(clippy::mut_from_ref)]
+        fn take(&self) -> Option<(usize, &mut [u8], &mut [u8])>;
+
+        /// Give back the slot at `index`.
+        fn give_back(&self, index: usize);
     }
 }
 
-#[cfg(feature = "tcp")]
-struct EnetTcpSlot {
-    rx: [u8; ENET_MATTER_TCP_RX_BUF_SIZE],
-    tx: [u8; ENET_MATTER_TCP_TX_BUF_SIZE],
+struct EnetTcpSlot<const RX: usize, const TX: usize> {
+    rx: [u8; RX],
+    tx: [u8; TX],
 }
 
-#[cfg(feature = "tcp")]
-impl EnetTcpSlot {
+impl<const RX: usize, const TX: usize> EnetTcpSlot<RX, TX> {
     const fn new() -> Self {
         Self {
-            rx: [0; ENET_MATTER_TCP_RX_BUF_SIZE],
-            tx: [0; ENET_MATTER_TCP_TX_BUF_SIZE],
+            rx: [0; RX],
+            tx: [0; TX],
         }
     }
 
@@ -596,18 +652,14 @@ impl EnetTcpSlot {
 /// Gives a taken slot of `EnetMatterTcpBuffers` back when dropped.
 #[cfg(feature = "tcp")]
 pub struct EnetTcpSlotRef<'a> {
-    buffers: &'a EnetMatterTcpBuffers,
+    buffers: &'a dyn slots::EnetTcpSlots,
     index: usize,
 }
 
 #[cfg(feature = "tcp")]
 impl Drop for EnetTcpSlotRef<'_> {
     fn drop(&mut self) {
-        self.buffers.taken.lock(|taken| {
-            let mut slots = taken.get();
-            slots[self.index] = false;
-            taken.set(slots);
-        });
+        self.buffers.give_back(self.index);
     }
 }
 
@@ -621,7 +673,7 @@ pub type EnetMatterTcpTransportBuffers =
 #[derive(Copy, Clone)]
 pub struct EnetTcpStack<'a> {
     stack: Stack<'a>,
-    tcp_buffers: &'a EnetMatterTcpBuffers,
+    tcp_buffers: &'a dyn slots::EnetTcpSlots,
     matter_tcp_buffers: &'a EnetMatterTcpTransportBuffers,
     tcp_config: &'a TcpConfig,
 }
@@ -630,7 +682,7 @@ pub struct EnetTcpStack<'a> {
 impl<'a> EnetTcpStack<'a> {
     /// Create a listener bound to `addr` using this stack's TCP buffers.
     pub fn listener(&self, addr: SocketAddr) -> Result<EnetTcpListener<'a>, Error> {
-        EnetTcpListener::new(self.stack, self.tcp_buffers, addr)
+        EnetTcpListener::new_with_slots(self.stack, self.tcp_buffers, &addr)
     }
 }
 
@@ -652,20 +704,27 @@ impl<'a> NetTcpStack for EnetTcpStack<'a> {
 #[cfg(feature = "tcp")]
 pub struct EnetTcpListener<'a> {
     stack: Stack<'a>,
-    buffers: &'a EnetMatterTcpBuffers,
+    buffers: &'a dyn slots::EnetTcpSlots,
     listener: IfMutex<TcpListener<'a>>,
 }
 
 #[cfg(feature = "tcp")]
 impl<'a> EnetTcpListener<'a> {
     /// Create a new Matter-over-TCP listener bound to `addr`.
-    pub fn new(
+    pub fn new<B>(stack: Stack<'a>, buffers: &'a B, addr: SocketAddr) -> Result<Self, Error>
+    where
+        B: EnetMatterTcpBuffersAccess,
+    {
+        Self::new_with_slots(stack, buffers, &addr)
+    }
+
+    fn new_with_slots(
         stack: Stack<'a>,
-        buffers: &'a EnetMatterTcpBuffers,
-        addr: SocketAddr,
+        buffers: &'a dyn slots::EnetTcpSlots,
+        addr: &SocketAddr,
     ) -> Result<Self, Error> {
         let mut listener = TcpListener::new(stack).map_err(|_| ErrorCode::ResourceExhausted)?;
-        listener.listen(listen_addr(&addr)).map_err(to_net_error)?;
+        listener.listen(listen_addr(addr)).map_err(to_net_error)?;
 
         Ok(Self {
             stack,
@@ -690,10 +749,14 @@ impl<'a> TcpNetworkSockets for EnetTcpListener<'a> {
             .await
             .map_err(to_net_error)?;
 
-        let (slot_ref, slot) = self.buffers.take().ok_or(ErrorCode::ResourceExhausted)?;
+        let (index, rx, tx) = self.buffers.take().ok_or(ErrorCode::ResourceExhausted)?;
+        let slot_ref = EnetTcpSlotRef {
+            buffers: self.buffers,
+            index,
+        };
 
-        let mut socket = TcpSocket::new(self.stack, &mut slot.rx, &mut slot.tx)
-            .map_err(|_| ErrorCode::ResourceExhausted)?;
+        let mut socket =
+            TcpSocket::new(self.stack, rx, tx).map_err(|_| ErrorCode::ResourceExhausted)?;
         socket.set_nagle_enabled(false);
         socket.accept(token).await.map_err(to_net_error)?;
 

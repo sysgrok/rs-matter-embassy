@@ -187,7 +187,7 @@ fn tcp_sockets_exchange_framed_messages() {
     let (b_iface, mut b_runner) = b_node.stack(2);
 
     let mut a_tcp_buffers = MaybeUninit::uninit();
-    let a_tcp_buffers = a_tcp_buffers.init_with(EnetMatterTcpBuffers::init());
+    let a_tcp_buffers = a_tcp_buffers.init_with(<EnetMatterTcpBuffers>::init());
     let mut a_matter_tcp_buffers = MaybeUninit::<EnetMatterTcpTransportBuffers>::uninit();
     let a_matter_tcp_buffers =
         a_matter_tcp_buffers.init_with(EnetMatterTcpTransportBuffers::init());
@@ -222,7 +222,7 @@ fn tcp_socket_keep_alive_configures_timeout() {
     let (a_stack, b_stack) = (a_iface.stack(), b_iface.stack());
 
     let mut a_tcp_buffers = MaybeUninit::uninit();
-    let a_tcp_buffers = a_tcp_buffers.init_with(EnetMatterTcpBuffers::init());
+    let a_tcp_buffers = a_tcp_buffers.init_with(<EnetMatterTcpBuffers>::init());
 
     let work = async {
         let listener = EnetTcpListener::new(
@@ -287,7 +287,7 @@ fn tcp_socket_abort_resets_unresponsive_peer() {
     let (a_stack, b_stack) = (a_iface.stack(), b_iface.stack());
 
     let mut a_tcp_buffers = MaybeUninit::uninit();
-    let a_tcp_buffers = a_tcp_buffers.init_with(EnetMatterTcpBuffers::init());
+    let a_tcp_buffers = a_tcp_buffers.init_with(<EnetMatterTcpBuffers>::init());
 
     let listener = EnetTcpListener::new(
         a_stack,

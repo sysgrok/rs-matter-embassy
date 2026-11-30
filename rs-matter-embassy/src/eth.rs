@@ -8,9 +8,12 @@ use embassy_net::driver::{Capabilities, Driver, DriverBuf, HardwareAddress, Link
 use embassy_net::iface::Iface;
 use embassy_net::Pool;
 
-use crate::enet::{create_enet_stack, EnetNetif, EnetPool, EnetStack, EnetStackStorage};
 #[cfg(feature = "tcp")]
-use crate::enet::{EnetMatterTcpBuffers, EnetMatterTcpTransportBuffers};
+use crate::enet::slots::EnetTcpSlots;
+#[cfg(feature = "tcp")]
+use crate::enet::EnetMatterTcpTransportBuffers;
+use crate::enet::{create_enet_stack, EnetNetif, EnetPool, EnetStack, EnetStackStorage};
+use crate::enet::{EnetMatterTcpBuffers, EnetMatterTcpBuffersAccess};
 use crate::matter::crypto::Rng;
 use crate::matter::dm::clusters::eth_diag::EthDiag;
 use crate::matter::dm::clusters::gen_diag::InterfaceTypeEnum;
@@ -29,18 +32,27 @@ use crate::stack::MatterStack;
 
 /// The network of a `MatterStack` that runs Ethernet with [`EmbassyEthernet`]: the networks
 /// store `S`, and the `embassy-net` context, which the stack holds so that it can be
-/// statically allocated.
-pub struct EmbassyEthNetwork<S = EthNetwork<'static>>(PhantomData<fn() -> S>);
+/// statically allocated. The Matter-over-TCP buffers of the context are `B`: an
+/// `EnetMatterTcpBuffers` of the sizes the node needs.
+pub struct EmbassyEthNetwork<S = EthNetwork<'static>, B = EnetMatterTcpBuffers>(
+    PhantomData<fn() -> (S, B)>,
+);
 
-impl<S> StackNetwork for EmbassyEthNetwork<S>
+impl<S, B> StackNetwork for EmbassyEthNetwork<S, B>
 where
     S: EthStackNetwork<Context = ()>,
+    B: EnetMatterTcpBuffersAccess,
 {
     type Store = S::Store;
-    type Context = EmbassyNetContext;
+    type Context = EmbassyNetContext<B>;
 }
 
-impl<S> EthStackNetwork for EmbassyEthNetwork<S> where S: EthStackNetwork<Context = ()> {}
+impl<S, B> EthStackNetwork for EmbassyEthNetwork<S, B>
+where
+    S: EthStackNetwork<Context = ()>,
+    B: EnetMatterTcpBuffersAccess,
+{
+}
 
 /// An Ethernet driver of the stack over `embassy-net` and an `embassy-net` driver `D`, with
 /// the packet buffers of the `embassy-net` stack coming from the pool `P`.
@@ -50,7 +62,7 @@ pub struct EmbassyEthernet<'a, D, R, P: 'static> {
     rand: R,
     #[cfg(feature = "tcp")]
     tcp_config: &'a TcpConfig,
-    context: &'a EmbassyNetContext,
+    context: EnetContextRef<'a>,
 }
 
 impl<'a, D, R, P> EmbassyEthernet<'a, D, R, P>
@@ -67,28 +79,37 @@ where
     /// - `pool` - The packet pool of the `embassy-net` stack; see [`EnetPool`]
     /// - `rand` - The random number generator
     /// - `stack` - The Matter stack
-    pub fn new<const B: usize, S, E>(
+    pub fn new<const B: usize, S, E, T>(
         device: D,
         pool: &'static mut P,
         rand: R,
         stack: &'a MatterStack<'a, B, S, E>,
     ) -> Self
     where
-        S: StackNetwork<Context = EmbassyNetContext>,
+        S: StackNetwork<Context = EmbassyNetContext<T>>,
         E: Embedding,
+        T: EnetMatterTcpBuffersAccess,
     {
         Self::wrap(device, pool, rand, stack.context())
     }
 
     /// Wrap an `embassy-net` driver with the `EmbassyEthernet` type.
-    pub fn wrap(device: D, pool: &'static mut P, rand: R, context: &'a EmbassyNetContext) -> Self {
+    pub fn wrap<T>(
+        device: D,
+        pool: &'static mut P,
+        rand: R,
+        context: &'a EmbassyNetContext<T>,
+    ) -> Self
+    where
+        T: EnetMatterTcpBuffersAccess,
+    {
         Self {
             device,
             pool: EnetPool::new(pool),
             rand,
             #[cfg(feature = "tcp")]
             tcp_config: &Self::DEFAULT_TCP_CONFIG,
-            context,
+            context: context.parts(),
         }
     }
 
@@ -130,10 +151,10 @@ where
         let _iface_guard = scopeguard::guard(iface, remove_iface);
 
         #[cfg(feature = "tcp")]
-        let net_stack = EnetStack::new_with_tcp(
+        let net_stack = EnetStack::new_with_tcp_slots(
             iface,
-            &self.context.tcp.tcp_buffers,
-            &self.context.tcp.matter_tcp_buffers,
+            self.context.tcp_buffers,
+            self.context.matter_tcp_buffers,
             self.tcp_config,
         );
         #[cfg(not(feature = "tcp"))]
@@ -160,56 +181,81 @@ pub(crate) fn remove_iface(iface: Iface<'_>) {
 }
 
 #[cfg(feature = "tcp")]
-pub(crate) struct EnetTcpContext {
-    pub(crate) tcp_buffers: EnetMatterTcpBuffers,
+pub(crate) struct EnetTcpContext<B> {
+    pub(crate) tcp_buffers: B,
     pub(crate) matter_tcp_buffers: EnetMatterTcpTransportBuffers,
 }
 
 #[cfg(feature = "tcp")]
-impl EnetTcpContext {
+impl<B> EnetTcpContext<B>
+where
+    B: EnetMatterTcpBuffersAccess,
+{
     const fn new() -> Self {
         Self {
-            tcp_buffers: EnetMatterTcpBuffers::new(),
+            tcp_buffers: B::INIT,
             matter_tcp_buffers: EnetMatterTcpTransportBuffers::new(),
         }
     }
 
     fn init() -> impl Init<Self> {
         init!(Self {
-            tcp_buffers <- EnetMatterTcpBuffers::init(),
+            tcp_buffers <- B::init(),
             matter_tcp_buffers <- EnetMatterTcpTransportBuffers::init(),
         })
     }
 }
 
 #[cfg(not(feature = "tcp"))]
-pub(crate) struct EnetTcpContext {}
+pub(crate) struct EnetTcpContext<B> {
+    _buffers: PhantomData<fn() -> B>,
+}
 
 #[cfg(not(feature = "tcp"))]
-impl EnetTcpContext {
+impl<B> EnetTcpContext<B> {
     const fn new() -> Self {
-        Self {}
+        Self {
+            _buffers: PhantomData,
+        }
     }
 
     fn init() -> impl Init<Self> {
-        init!(Self {})
+        init!(Self {
+            _buffers: PhantomData,
+        })
     }
 }
 
-/// A context (storage) for the network layer of the Matter stack.
-pub struct EmbassyNetContext {
-    pub(crate) tcp: EnetTcpContext,
+/// A context (storage) for the network layer of the Matter stack, with the Matter-over-TCP
+/// buffers `B`.
+pub struct EmbassyNetContext<B = EnetMatterTcpBuffers> {
+    pub(crate) tcp: EnetTcpContext<B>,
     pub(crate) storage: IfMutex<EnetStackStorage>,
     pub(crate) mdns: IfMutex<BuiltinMdns>,
 }
 
-impl EmbassyNetContext {
+impl<B> EmbassyNetContext<B>
+where
+    B: EnetMatterTcpBuffersAccess,
+{
     /// Create a new instance of the `EmbassyNetContext` type.
     pub const fn new() -> Self {
         Self {
             tcp: EnetTcpContext::new(),
             storage: IfMutex::new(EnetStackStorage::new()),
             mdns: IfMutex::new(BuiltinMdns::new()),
+        }
+    }
+
+    /// The parts of the context the drivers use.
+    pub(crate) const fn parts(&self) -> EnetContextRef<'_> {
+        EnetContextRef {
+            storage: &self.storage,
+            mdns: &self.mdns,
+            #[cfg(feature = "tcp")]
+            tcp_buffers: &self.tcp.tcp_buffers,
+            #[cfg(feature = "tcp")]
+            matter_tcp_buffers: &self.tcp.matter_tcp_buffers,
         }
     }
 
@@ -224,18 +270,36 @@ impl EmbassyNetContext {
     }
 }
 
-impl Default for EmbassyNetContext {
+impl<B> Default for EmbassyNetContext<B>
+where
+    B: EnetMatterTcpBuffersAccess,
+{
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Embedding for EmbassyNetContext {
+impl<B> Embedding for EmbassyNetContext<B>
+where
+    B: EnetMatterTcpBuffersAccess,
+{
     const INIT: Self = Self::new();
 
     fn init() -> impl Init<Self> {
         EmbassyNetContext::init()
     }
+}
+
+/// The parts of an [`EmbassyNetContext`] the drivers use, without the sizes of its
+/// Matter-over-TCP buffers.
+#[derive(Clone, Copy)]
+pub(crate) struct EnetContextRef<'a> {
+    pub(crate) storage: &'a IfMutex<EnetStackStorage>,
+    pub(crate) mdns: &'a IfMutex<BuiltinMdns>,
+    #[cfg(feature = "tcp")]
+    pub(crate) tcp_buffers: &'a dyn EnetTcpSlots,
+    #[cfg(feature = "tcp")]
+    pub(crate) matter_tcp_buffers: &'a EnetMatterTcpTransportBuffers,
 }
 
 /// An `EthDiag` implementation for `embassy-net`.

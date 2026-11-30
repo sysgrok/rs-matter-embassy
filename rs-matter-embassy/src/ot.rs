@@ -6,8 +6,9 @@ use core::future::{poll_fn, ready, Future};
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use openthread::{
-    Channels, DnsResponse, OpenThread, OtError, OtResources, OtSrpResources, OtUdpResources,
-    RamSettings, RamSettingsChange, SettingsKey, SharedRamSettings, SrpConf, SrpService, UdpSocket,
+    Channels, DnsResponse, OpenThread, OtError, OtOptions, OtResources, OtSrpResources,
+    OtUdpResources, RamSettings, RamSettingsChange, SettingsKey, SharedRamSettings, SrpConf,
+    SrpService, UdpSocket,
 };
 
 use rs_matter::crypto::Crypto;
@@ -15,6 +16,7 @@ use rs_matter::fabric::MAX_FABRICS;
 use rs_matter::persist::KvBlobStoreAccess;
 use rs_matter::stack::mdns::Mdns;
 use rs_matter::stack::net::{NativeStackId, NativeTask, NetSocket, NetStack};
+use rs_matter::stack::network::Embedding;
 use rs_matter::transport::network::{
     Address, MatterLocalService, NetworkMulticast, NetworkReceive, NetworkSend,
 };
@@ -54,15 +56,23 @@ pub mod openthread {
     pub use openthread::*;
 }
 
-/// The maximum number of sockets that the Matter stack would use:
-/// - One, for the UDP socket used by the Matter protocol
-// TODO: Make it configurable with a feature
-const OT_MAX_UDP_SOCKETS: usize = 1;
+/// The default number of UDP sockets in [`OtMatterResources`]: one, the Matter protocol's.
+pub const OT_MAX_UDP_SOCKETS_DEFAULT: usize = 1;
 
-const OT_MAX_SRP_RECORDS: usize = 4;
-const OT_SRP_BUF_SZ: usize = 512;
+/// The default size of the UDP receive buffer in [`OtMatterResources`]: one packet of the
+/// largest size Matter receives.
+pub const OT_UDP_RX_SZ_DEFAULT: usize = MAX_RX_PACKET_SIZE;
 
-const OT_SETTINGS_BUF_SZ: usize = 1024;
+/// The default number of SRP services in [`OtMatterResources`].
+pub const OT_MAX_SRP_RECORDS_DEFAULT: usize = 4;
+
+/// The default size of the SRP buffer in [`OtMatterResources`].
+pub const OT_SRP_BUF_SZ_DEFAULT: usize = 512;
+
+/// The default size of the buffer in [`OtMatterResources`] that holds the `openthread`
+/// settings before they are persisted.
+pub const OT_SETTINGS_BUF_SZ_DEFAULT: usize = 1024;
+
 /// Scratch buffer for all three `OtMdns` loops, which run concurrently and so
 /// each carve out a disjoint sub-slice (see `OtMdns::run`):
 /// - register: [`MDNS_REGISTER_BUF_SZ`] (builds the local service description)
@@ -92,29 +102,51 @@ const MAX_THREAD_SCAN_RESULTS: usize = 5;
 
 /// A struct that holds all the resources required by the OpenThread stack,
 /// as used by Matter.
-pub struct OtMatterResources {
+///
+/// - `UDP_SOCKETS`: how many UDP sockets can exist at the same time: Matter's, and those
+///   the application opens on the native stack
+/// - `UDP_RX_SZ`: the size of the UDP receive buffer, as `openthread`'s `OtUdpResources`
+///   takes it
+/// - `SRP_SVCS`: how many SRP services can be registered at the same time
+/// - `SRP_BUF_SZ`: the size of the SRP buffer
+/// - `SETTINGS_BUF_SZ`: the size of the buffer that holds the `openthread` settings before
+///   they are persisted
+pub struct OtMatterResources<
+    const UDP_SOCKETS: usize = OT_MAX_UDP_SOCKETS_DEFAULT,
+    const UDP_RX_SZ: usize = OT_UDP_RX_SZ_DEFAULT,
+    const SRP_SVCS: usize = OT_MAX_SRP_RECORDS_DEFAULT,
+    const SRP_BUF_SZ: usize = OT_SRP_BUF_SZ_DEFAULT,
+    const SETTINGS_BUF_SZ: usize = OT_SETTINGS_BUF_SZ_DEFAULT,
+> {
     /// The OpenThread main resources
     pub ot: OtResources,
     /// The OpenThread UDP resources
-    pub udp: OtUdpResources<OT_MAX_UDP_SOCKETS, MAX_RX_PACKET_SIZE>,
+    pub udp: OtUdpResources<UDP_SOCKETS, UDP_RX_SZ>,
     /// The OpenThread SRP resources
-    pub srp: OtSrpResources<OT_MAX_SRP_RECORDS, OT_SRP_BUF_SZ>,
+    pub srp: OtSrpResources<SRP_SVCS, SRP_BUF_SZ>,
     /// The OpenThread `RamSettings` buffer
-    pub settings_buf: [u8; OT_SETTINGS_BUF_SZ],
+    pub settings_buf: [u8; SETTINGS_BUF_SZ],
     /// A small buffer for mDNS operations
     pub mdns_buf: [u8; OT_MDNS_BUF_SZ],
     /// The buffer for the results of a Thread network scan
     pub scan_results: OtScanResults,
 }
 
-impl OtMatterResources {
+impl<
+        const UDP_SOCKETS: usize,
+        const UDP_RX_SZ: usize,
+        const SRP_SVCS: usize,
+        const SRP_BUF_SZ: usize,
+        const SETTINGS_BUF_SZ: usize,
+    > OtMatterResources<UDP_SOCKETS, UDP_RX_SZ, SRP_SVCS, SRP_BUF_SZ, SETTINGS_BUF_SZ>
+{
     /// Create a new `OtMatterResources` instance
     pub const fn new() -> Self {
         Self {
             ot: OtResources::new(),
             udp: OtUdpResources::new(),
             srp: OtSrpResources::new(),
-            settings_buf: [0; OT_SETTINGS_BUF_SZ],
+            settings_buf: [0; SETTINGS_BUF_SZ],
             mdns_buf: [0; OT_MDNS_BUF_SZ],
             scan_results: OtScanResults::new(),
         }
@@ -133,9 +165,90 @@ impl OtMatterResources {
     }
 }
 
-impl Default for OtMatterResources {
+impl<
+        const UDP_SOCKETS: usize,
+        const UDP_RX_SZ: usize,
+        const SRP_SVCS: usize,
+        const SRP_BUF_SZ: usize,
+        const SETTINGS_BUF_SZ: usize,
+    > Default for OtMatterResources<UDP_SOCKETS, UDP_RX_SZ, SRP_SVCS, SRP_BUF_SZ, SETTINGS_BUF_SZ>
+{
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The `openthread` resources of the Matter stack, whatever their sizes: an
+/// [`OtMatterResources`], which is the only type implementing it.
+pub trait OtMatterResourcesAccess: Embedding + parts::OtMatterParts + 'static {}
+
+impl<
+        const UDP_SOCKETS: usize,
+        const UDP_RX_SZ: usize,
+        const SRP_SVCS: usize,
+        const SRP_BUF_SZ: usize,
+        const SETTINGS_BUF_SZ: usize,
+    > OtMatterResourcesAccess
+    for OtMatterResources<UDP_SOCKETS, UDP_RX_SZ, SRP_SVCS, SRP_BUF_SZ, SETTINGS_BUF_SZ>
+{
+}
+
+impl<
+        const UDP_SOCKETS: usize,
+        const UDP_RX_SZ: usize,
+        const SRP_SVCS: usize,
+        const SRP_BUF_SZ: usize,
+        const SETTINGS_BUF_SZ: usize,
+    > Embedding
+    for OtMatterResources<UDP_SOCKETS, UDP_RX_SZ, SRP_SVCS, SRP_BUF_SZ, SETTINGS_BUF_SZ>
+{
+    const INIT: Self = Self::new();
+
+    fn init() -> impl Init<Self> {
+        Self::init()
+    }
+}
+
+impl<
+        const UDP_SOCKETS: usize,
+        const UDP_RX_SZ: usize,
+        const SRP_SVCS: usize,
+        const SRP_BUF_SZ: usize,
+        const SETTINGS_BUF_SZ: usize,
+    > parts::OtMatterParts
+    for OtMatterResources<UDP_SOCKETS, UDP_RX_SZ, SRP_SVCS, SRP_BUF_SZ, SETTINGS_BUF_SZ>
+{
+    fn parts(&mut self) -> parts::Parts<'_> {
+        parts::Parts {
+            ot: &mut self.ot,
+            options: OtOptions::new().udp(&mut self.udp).srp(&mut self.srp),
+            settings_buf: &mut self.settings_buf,
+            mdns_buf: &mut self.mdns_buf,
+            scan_results: &self.scan_results,
+        }
+    }
+}
+
+/// How the Thread drivers take an [`OtMatterResourcesAccess`] apart, without its sizes. Private, so
+/// that only `OtMatterResources` implements [`OtMatterResourcesAccess`].
+pub(crate) mod parts {
+    use openthread::{OtOptions, OtResources};
+
+    use super::OtScanResults;
+
+    /// The parts of an `OtMatterResources`.
+    pub struct Parts<'a> {
+        pub ot: &'a mut OtResources,
+        /// The UDP and the SRP resources
+        pub options: OtOptions<'a>,
+        pub settings_buf: &'a mut [u8],
+        pub mdns_buf: &'a mut [u8],
+        pub scan_results: &'a OtScanResults,
+    }
+
+    pub trait OtMatterParts {
+        /// Split the resources into their parts.
+        fn parts(&mut self) -> Parts<'_>;
     }
 }
 
