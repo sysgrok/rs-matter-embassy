@@ -14,7 +14,7 @@ use rs_matter::crypto::Crypto;
 use rs_matter::fabric::MAX_FABRICS;
 use rs_matter::persist::KvBlobStoreAccess;
 use rs_matter::stack::mdns::Mdns;
-use rs_matter::stack::net::{NetSocket, NetStack};
+use rs_matter::stack::net::{NativeStackId, NativeTask, NetSocket, NetStack};
 use rs_matter::transport::network::{
     Address, MatterLocalService, NetworkMulticast, NetworkReceive, NetworkSend,
 };
@@ -46,6 +46,7 @@ use crate::matter::utils::init::{init, Init};
 use crate::matter::utils::storage::{String, Vec};
 use crate::matter::utils::sync::blocking::raw::MatterRawMutex;
 use crate::matter::utils::sync::blocking::Mutex;
+use crate::matter::utils::sync::MaybeSend;
 use crate::matter::utils::timers::{Duration, Instant, Timer};
 
 /// Re-export the `openthread` crate
@@ -138,6 +139,15 @@ impl Default for OtMatterResources {
     }
 }
 
+/// The identity of the native stack of `OtNetStack`: the `OpenThread` instance, for a task
+/// that runs with `NetStack::run_native`, e.g. to open TCP sockets on it (see
+/// `EmbassyThread::with_tcp`)
+pub struct OtStackId;
+
+impl NativeStackId for OtStackId {
+    type NativeStack<'a> = OpenThread<'a>;
+}
+
 /// An implementation of `NetStack` for `openthread`
 pub struct OtNetStack<'d>(OpenThread<'d>);
 
@@ -174,6 +184,23 @@ impl<'d> NetStack for OtNetStack<'d> {
         _ipv6_interface: u32,
     ) -> impl Future<Output = Result<Self::Socket<'_>, Error>> {
         ready(self.bind_socket(&addr))
+    }
+
+    fn run_native<T, O>(&self, task: T) -> impl Future<Output = Option<O>>
+    where
+        T: for<'a> NativeTask<'a, Output = O>,
+        O: MaybeSend,
+    {
+        let run = OtStackId::downcast::<<T as NativeTask<'_>>::StackId>(self.0.clone())
+            .ok()
+            .map(|ot| task.run(ot));
+
+        async move {
+            match run {
+                Some(run) => Some(run.await),
+                None => None,
+            }
+        }
     }
 }
 
@@ -941,14 +968,13 @@ impl<'a, 'd> OtMdns<'a, 'd> {
     /// `try_deposit_mdns_resolve` / `try_deposit_mdns_browse`.
     pub async fn run(&mut self, matter: &Matter<'_>) -> Result<(), OtError> {
         // Split borrows up front so the three loops don't alias `self`: the
-        // register loop owns the scratch `buf`, the resolve/browse loops each get
-        // a cheap `OpenThread` clone, and each owns a disjoint sub-slice of the
-        // single shared `buf` (no per-loop on-stack scratch).
+        // loops share the `OpenThread` instance, and each owns a disjoint
+        // sub-slice of the single shared `buf` (no per-loop on-stack scratch).
         let (register_buf, rest) = self.buf.split_at_mut(MDNS_REGISTER_BUF_SZ);
         let (resolve_buf, browse_buf) = rest.split_at_mut(MDNS_RESOLVE_BUF_SZ);
 
-        let register = Self::run_register(self.ot.clone(), register_buf, matter);
-        let serve = Self::run_serve(self.ot.clone(), resolve_buf, browse_buf, matter);
+        let register = Self::run_register(&self.ot, register_buf, matter);
+        let serve = Self::run_serve(&self.ot, resolve_buf, browse_buf, matter);
 
         let mut register = core::pin::pin!(register);
         let mut serve = core::pin::pin!(serve);
@@ -959,19 +985,19 @@ impl<'a, 'd> OtMdns<'a, 'd> {
     /// Serve the resolve and browse requests while the SRP client has a
     /// server: that is the one the DNS client queries.
     async fn run_serve(
-        ot: OpenThread<'_>,
+        ot: &OpenThread<'_>,
         resolve_buf: &mut [u8],
         browse_buf: &mut [u8],
         matter: &Matter<'_>,
     ) -> Result<(), OtError> {
         loop {
-            Self::wait_srp_server(&ot, true).await?;
+            Self::wait_srp_server(ot, true).await?;
 
             let responder = matter.transport().mdns_responder();
 
-            let resolve = Self::run_resolve(ot.clone(), &mut *resolve_buf, &responder, matter);
-            let browse = Self::run_browse(ot.clone(), &mut *browse_buf, &responder, matter);
-            let lost = Self::wait_srp_server(&ot, false);
+            let resolve = Self::run_resolve(ot, &mut *resolve_buf, &responder, matter);
+            let browse = Self::run_browse(ot, &mut *browse_buf, &responder, matter);
+            let lost = Self::wait_srp_server(ot, false);
 
             let mut resolve = core::pin::pin!(resolve);
             let mut browse = core::pin::pin!(browse);
@@ -995,7 +1021,7 @@ impl<'a, 'd> OtMdns<'a, 'd> {
     /// The **respond** loop: (re-)register this node's own Matter mDNS service(s)
     /// with the SRP server whenever they change.
     async fn run_register(
-        ot: OpenThread<'_>,
+        ot: &OpenThread<'_>,
         buf: &mut [u8],
         matter: &Matter<'_>,
     ) -> Result<(), OtError> {
@@ -1089,7 +1115,7 @@ impl<'a, 'd> OtMdns<'a, 'd> {
     /// specific remote Matter service, resolve it via the OpenThread DNS client,
     /// and deposit the answer back.
     async fn run_resolve(
-        ot: OpenThread<'_>,
+        ot: &OpenThread<'_>,
         buf: &mut [u8],
         responder: &MdnsResponder<'_>,
         matter: &Matter<'_>,
@@ -1170,7 +1196,7 @@ impl<'a, 'd> OtMdns<'a, 'd> {
     /// browse, enumerate matching nodes via the OpenThread DNS client, and
     /// deposit the answers back.
     async fn run_browse(
-        ot: OpenThread<'_>,
+        ot: &OpenThread<'_>,
         buf: &mut [u8],
         responder: &MdnsResponder<'_>,
         matter: &Matter<'_>,
@@ -1257,7 +1283,50 @@ impl Mdns for OtMdns<'_, '_> {
 
 /// The `KvBlobStore` key under which the persisted subset of the OpenThread settings is
 /// stored, as one blob of `[key: u16 LE][len: u16 LE][value]` records.
-const OT_SETTINGS_KEY: u16 = VENDOR_KEYS_START;
+pub const OT_SETTINGS_KEY: u16 = VENDOR_KEYS_START;
+
+/// Forget the persisted OpenThread settings, as a factory reset does, except the SRP client's
+/// key pair: the SRP server keeps the node's host name registered under that key, and refuses
+/// another key for it until the registration expires.
+///
+/// Call it while OpenThread does not run.
+pub fn reset_settings(kv: impl KvBlobStoreAccess) -> Result<(), Error> {
+    kv.access(|kv, buf| {
+        let Some(len) = kv.load(OT_SETTINGS_KEY, buf)?.map(|data| data.len()) else {
+            return Ok(());
+        };
+
+        let mut offset = 0;
+        let mut kept = None;
+
+        while offset + 4 <= len {
+            let key = u16::from_le_bytes([buf[offset], buf[offset + 1]]);
+            let record = 4 + u16::from_le_bytes([buf[offset + 2], buf[offset + 3]]) as usize;
+
+            if offset + record > len {
+                break;
+            }
+
+            if key == SettingsKey::SrpEcdsaKey as u16 {
+                kept = Some(offset..offset + record);
+            }
+
+            offset += record;
+        }
+
+        match kept {
+            Some(record) => {
+                let len = record.len();
+                buf.copy_within(record, 0);
+
+                let (data, buf) = buf.split_at_mut(len);
+
+                kv.store(OT_SETTINGS_KEY, data, buf)
+            }
+            None => kv.remove(OT_SETTINGS_KEY, buf),
+        }
+    })
+}
 
 /// The OpenThread settings that survive a reboot.
 ///

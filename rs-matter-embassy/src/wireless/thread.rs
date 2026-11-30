@@ -1,7 +1,9 @@
 use core::marker::PhantomData;
 use core::pin::pin;
 
-use openthread::{Capabilities, OpenThread, Radio};
+#[cfg(feature = "openthread-tcp")]
+use openthread::OtTcpResources;
+use openthread::{Capabilities, OpenThread, OtOptions, Radio};
 
 use rs_matter::dm::clusters::icd_mgmt::{Icd, IcdNetParams};
 use rs_matter::persist::KvBlobStoreAccess;
@@ -180,6 +182,25 @@ impl<'a, T, K, R> EmbassyThread<'a, T, K, R> {
         self.runner.icd = Some(icd);
         self
     }
+
+    /// Give the application TCP sockets over OpenThread, which `resources` size.
+    ///
+    /// A task that runs while the Thread network is up, such as a `UserTask`, opens them on
+    /// the `OpenThread` instance, which it gets as the native stack `OtStackId` names.
+    #[cfg(feature = "openthread-tcp")]
+    #[must_use]
+    pub fn with_tcp<
+        const SOCKETS: usize,
+        const LISTENERS: usize,
+        const RX: usize,
+        const TX: usize,
+    >(
+        mut self,
+        resources: &'a mut OtTcpResources<SOCKETS, LISTENERS, RX, TX>,
+    ) -> Self {
+        self.runner.tcp = Some(resources);
+        self
+    }
 }
 
 /// A network context for the `EmbassyThread` type.
@@ -229,6 +250,8 @@ pub struct OtThreadRunner<'a, K, R> {
     ble_context: &'a BtpGattContext,
     use_ble_random_addr: bool,
     icd: Option<&'a Icd>,
+    #[cfg(feature = "openthread-tcp")]
+    tcp: Option<&'a mut dyn OtTcp>,
 }
 
 impl<'a, K, R> OtThreadRunner<'a, K, R> {
@@ -249,6 +272,8 @@ impl<'a, K, R> OtThreadRunner<'a, K, R> {
             ble_context,
             use_ble_random_addr,
             icd: None,
+            #[cfg(feature = "openthread-tcp")]
+            tcp: None,
         }
     }
 
@@ -279,7 +304,7 @@ where
     C: CryptoRng + Copy,
 {
     /// Run a Thread task over the given radio.
-    pub async fn run<R, A>(&self, mut radio: R, mut task: A) -> Result<(), Error>
+    pub async fn run<R, A>(&mut self, mut radio: R, mut task: A) -> Result<(), Error>
     where
         R: Radio,
         A: ThreadTask,
@@ -295,14 +320,22 @@ where
 
         let radio_caps = radio.init().await.map_err(radio_to_matter_err)?;
 
-        let ot = OpenThread::new_with_udp_srp(
+        let options = OtOptions::new()
+            .udp(&mut resources.udp)
+            .srp(&mut resources.srp);
+        #[cfg(feature = "openthread-tcp")]
+        let options = match self.tcp.as_deref_mut() {
+            Some(tcp) => tcp.add(options),
+            None => options,
+        };
+
+        let ot = OpenThread::new_with(
             self.ieee_eui64,
             &radio_caps,
             &mut rand,
             &mut settings,
             &mut resources.ot,
-            &mut resources.udp,
-            &mut resources.srp,
+            options,
         )
         .map_err(to_matter_err)?;
 
@@ -339,7 +372,7 @@ where
 
     /// Run a Thread task with concurrent commissioning over the given radio and GATT peripheral.
     pub async fn run_coex<R, G, A>(
-        &self,
+        &mut self,
         mut radio: R,
         mut gatt: G,
         mut task: A,
@@ -360,14 +393,22 @@ where
 
         let radio_caps = radio.init().await.map_err(radio_to_matter_err)?;
 
-        let ot = OpenThread::new_with_udp_srp(
+        let options = OtOptions::new()
+            .udp(&mut resources.udp)
+            .srp(&mut resources.srp);
+        #[cfg(feature = "openthread-tcp")]
+        let options = match self.tcp.as_deref_mut() {
+            Some(tcp) => tcp.add(options),
+            None => options,
+        };
+
+        let ot = OpenThread::new_with(
             self.ieee_eui64,
             &radio_caps,
             &mut rand,
             &mut settings,
             &mut resources.ot,
-            &mut resources.udp,
-            &mut resources.srp,
+            options,
         )
         .map_err(to_matter_err)?;
 
@@ -400,6 +441,22 @@ where
         let _ = ot.enable_ipv6(false);
 
         result
+    }
+}
+
+/// The TCP resources of the application, whatever their size, which add themselves to the
+/// options of OpenThread.
+#[cfg(feature = "openthread-tcp")]
+trait OtTcp {
+    fn add<'r>(&'r mut self, options: OtOptions<'r>) -> OtOptions<'r>;
+}
+
+#[cfg(feature = "openthread-tcp")]
+impl<const SOCKETS: usize, const LISTENERS: usize, const RX: usize, const TX: usize> OtTcp
+    for OtTcpResources<SOCKETS, LISTENERS, RX, TX>
+{
+    fn add<'r>(&'r mut self, options: OtOptions<'r>) -> OtOptions<'r> {
+        options.tcp(self)
     }
 }
 

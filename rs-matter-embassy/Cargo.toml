@@ -212,6 +212,8 @@ rp235xa = ["embassy-rp/rp235xa"]
 rp235xb = ["embassy-rp/rp235xb"]
 nrf = ["embassy-nrf", "nrf-sdc", "nrf-mpsl", "nrf-802154"]
 openthread = ["dep:openthread"]
+# TCP sockets over OpenThread, for the application (`EmbassyThread::with_tcp`)
+openthread-tcp = ["openthread?/tcp"]
 # Build OpenThread as a Full Thread Device (router-capable) rather than the
 # default Minimal Thread Device. Enables the route-table diagnostics and the
 # router-eligible (REED) routing-role refinement in the `ThreadDiag` impl.

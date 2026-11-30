@@ -32,6 +32,17 @@ overflow-checks = false
 #nimble-rs = { git = "https://github.com/sysgrok/nimble-rs" }
 #nimble-rs-sys = { git = "https://github.com/sysgrok/nimble-rs" }
 
+# TEMPORARY: rs-matter `main`, for `NetStack::run_native` (project-chip/rs-matter#700), until its
+# release
+rs-matter = { git = "https://github.com/project-chip/rs-matter" }
+
+# TEMPORARY: TCP over OpenThread (esp-rs/openthread#133), until its release
+openthread = { git = "https://github.com/esp-rs/openthread" }
+openthread-sys = { git = "https://github.com/esp-rs/openthread" }
+openthread-driver = { git = "https://github.com/esp-rs/openthread" }
+openthread-driver-esp = { git = "https://github.com/esp-rs/openthread" }
+openthread-driver-nrf = { git = "https://github.com/esp-rs/openthread" }
+
 # embassy-net on `main` runs on `xarxa`. Everything that hands it a driver has to come from
 # `main` as well, and so do the embassy crates they share types with, or that may be linked only
 # once (`embassy-time-driver`, `embassy-time-queue-utils`). Not `embassy-sync`: `main` has breaking

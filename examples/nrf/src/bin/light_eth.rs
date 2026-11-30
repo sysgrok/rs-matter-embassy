@@ -38,7 +38,7 @@ use rs_matter_embassy::matter::persist::{DummyKvBlobStore, VENDOR_KEYS_START};
 use rs_matter_embassy::matter::utils::futures::{select, Coalesce};
 use rs_matter_embassy::matter::utils::init::InitMaybeUninit;
 use rs_matter_embassy::matter::{clusters, devices, BasicCommData};
-use rs_matter_embassy::ot::openthread::{OpenThread, Radio, RamSettings};
+use rs_matter_embassy::ot::openthread::{OpenThread, OtOptions, Radio, RamSettings};
 use rs_matter_embassy::ot::{OtMatterResources, OtMdns, OtNetStack, OtNetif};
 use rs_matter_embassy::stack::eth::PreexistingEthernet;
 use rs_matter_embassy::stack::MatterStack;
@@ -184,14 +184,15 @@ async fn main(_s: Spawner) {
 
     let radio_caps = unwrap!(radio.init().await);
 
-    let ot = unwrap!(OpenThread::new_with_udp_srp(
+    let ot = unwrap!(OpenThread::new_with(
         ieee_eui64,
         &radio_caps,
         &mut ot_rng,
         &mut ot_settings,
         &mut ot_resources.ot,
-        &mut ot_resources.udp,
-        &mut ot_resources.srp,
+        OtOptions::new()
+            .udp(&mut ot_resources.udp)
+            .srp(&mut ot_resources.srp),
     ));
 
     // MPSL's low-priority work has to be driven for the radio to work at all

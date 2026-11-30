@@ -102,6 +102,11 @@ jobs:
         if: matrix.backend == 'trouble'
         run: export DEFMT_LOG=trace; cargo clippy --features defmt,embassy-net,tcp --no-deps -- -Dwarnings
 
+      # The application's TCP sockets over OpenThread, backend-independent as well.
+      - name: Build | Clippy - openthread-tcp
+        if: matrix.backend == 'trouble'
+        run: cargo clippy --features log,openthread,openthread-tcp --no-deps -- -Dwarnings
+
       - name: Build | Compile
         run: cargo build ${{ matrix.build }}
 

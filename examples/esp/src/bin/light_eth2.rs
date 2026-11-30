@@ -41,7 +41,7 @@ use rs_matter_embassy::matter::persist::{DummyKvBlobStore, VENDOR_KEYS_START};
 use rs_matter_embassy::matter::utils::futures::{select, Coalesce};
 use rs_matter_embassy::matter::utils::init::InitMaybeUninit;
 use rs_matter_embassy::matter::{clusters, devices, BasicCommData};
-use rs_matter_embassy::ot::openthread::{OpenThread, Radio, RamSettings};
+use rs_matter_embassy::ot::openthread::{OpenThread, OtOptions, Radio, RamSettings};
 use rs_matter_embassy::ot::{OtMatterResources, OtMdns, OtNetStack, OtNetif};
 use rs_matter_embassy::rand::reseeding_csprng;
 use rs_matter_embassy::stack::eth::PreexistingEthernet;
@@ -143,14 +143,15 @@ async fn main(_s: Spawner) {
     let mut radio = EspRadio::new(Ieee802154::new(peripherals.IEEE802154));
     let radio_caps = radio.init().await.unwrap();
 
-    let ot = OpenThread::new_with_udp_srp(
+    let ot = OpenThread::new_with(
         ieee_eui64,
         &radio_caps,
         &mut ot_rng,
         &mut ot_settings,
         &mut ot_resources.ot,
-        &mut ot_resources.udp,
-        &mut ot_resources.srp,
+        OtOptions::new()
+            .udp(&mut ot_resources.udp)
+            .srp(&mut ot_resources.srp),
     )
     .unwrap();
 

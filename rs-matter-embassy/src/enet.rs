@@ -36,10 +36,11 @@ use crate::matter::utils::storage::Vec;
 use crate::matter::utils::sync::blocking::Mutex;
 #[cfg(feature = "tcp")]
 use crate::matter::utils::sync::IfMutex;
+use crate::matter::utils::sync::MaybeSend;
 use crate::matter::utils::timers::{Duration, Timer};
 #[cfg(feature = "tcp")]
 use crate::stack::net::NetTcpStack;
-use crate::stack::net::{NetSocket, NetStack};
+use crate::stack::net::{NativeStackId, NativeTask, NetSocket, NetStack};
 #[cfg(feature = "tcp")]
 use crate::stack::tcp::{
     TcpConfig, TcpKeepAlive, TcpNetwork, TcpNetworkBuffers, TcpNetworkRead, TcpNetworkSocket,
@@ -391,6 +392,14 @@ pub fn multicast_mac_for_link_local_ipv6(ip: &Ipv6Addr) -> [u8; 6] {
     mac
 }
 
+/// The identity of the native stack of `EnetStack`: the `embassy-net` interface, and through it
+/// its stack, for a task that runs with `NetStack::run_native`, e.g. to open TCP sockets on it
+pub struct EnetStackId;
+
+impl NativeStackId for EnetStackId {
+    type NativeStack<'a> = Iface<'a>;
+}
+
 /// An implementation of `NetStack` for the `embassy-net` stack
 #[derive(Copy, Clone)]
 pub struct EnetStack<'a> {
@@ -472,6 +481,23 @@ impl<'a> NetStack for EnetStack<'a> {
     #[cfg(feature = "tcp")]
     fn tcp(&self) -> Option<impl NetTcpStack + '_> {
         self.tcp
+    }
+
+    fn run_native<T, O>(&self, task: T) -> impl Future<Output = Option<O>>
+    where
+        T: for<'s> NativeTask<'s, Output = O>,
+        O: MaybeSend,
+    {
+        let run = EnetStackId::downcast::<<T as NativeTask<'_>>::StackId>(self.iface)
+            .ok()
+            .map(|iface| task.run(iface));
+
+        async move {
+            match run {
+                Some(run) => Some(run.await),
+                None => None,
+            }
+        }
     }
 }
 

@@ -10,6 +10,17 @@ exclude = ["examples"]
 #nimble-rs = { git = "https://github.com/sysgrok/nimble-rs" }
 #nimble-rs-sys = { git = "https://github.com/sysgrok/nimble-rs" }
 
+# TEMPORARY: rs-matter `main`, for `NetStack::run_native` (project-chip/rs-matter#700), until its
+# release
+rs-matter = { git = "https://github.com/project-chip/rs-matter" }
+
+# TEMPORARY: TCP over OpenThread (esp-rs/openthread#133), until its release
+openthread = { git = "https://github.com/esp-rs/openthread" }
+openthread-sys = { git = "https://github.com/esp-rs/openthread" }
+openthread-driver = { git = "https://github.com/esp-rs/openthread" }
+openthread-driver-esp = { git = "https://github.com/esp-rs/openthread" }
+openthread-driver-nrf = { git = "https://github.com/esp-rs/openthread" }
+
 esp-hal = { git = "https://github.com/esp-rs/esp-hal" }
 esp-alloc = { git = "https://github.com/esp-rs/esp-hal" }
 esp-radio = { git = "https://github.com/esp-rs/esp-hal" }

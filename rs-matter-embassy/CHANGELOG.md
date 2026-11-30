@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [?.??.?] - ????-??-??
+* New: `OtStackId` and `EnetStackId`, which name the native stacks of `OtNetStack` and `EnetStack`: a task run with `NetStack::run_native`, such as a `UserTask`, gets the `OpenThread` instance or the `embassy-net` interface, e.g. for TCP sockets of its own
+* New: TCP sockets over OpenThread for the application, behind the `openthread-tcp` feature (`EmbassyThread::with_tcp`)
+  * Breaking: on the `openthread` with TCP support (esp-rs/openthread#133, from its `main` until its release), which creates OpenThread with `OpenThread::new_with`
+  * Breaking: `OtThreadRunner::run` and `run_coex` take `&mut self`
+* New: for a factory reset, `ot::reset_settings`, which forgets the persisted OpenThread settings but the SRP key, and `EspNvsKvBlobStore::remove_all`
 * New: Software Diagnostics (`sw_diag`): `EmbassySwDiag` reports the heap and the call stacks (`CallStack`, painted to measure how deep they went) as threads; `sw_diag::esp` has the main stack and the `esp-alloc` heap
   * With the `executor-trace` feature, `sw_diag::trace` keeps how busy each executor is, and the polls of each task, from the trace hooks of `embassy-executor`, which it takes
 * New: the Thread active and pending timestamps and the delay, in Thread Network Diagnostics

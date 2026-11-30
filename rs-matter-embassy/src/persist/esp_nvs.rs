@@ -52,6 +52,31 @@ where
         })
     }
 
+    /// Remove every blob of the namespace, except those whose keys `keep` keeps, as a factory
+    /// reset does. An entry of the namespace whose key is not one of this store's goes too.
+    pub fn remove_all(&mut self, keep: impl Fn(u16) -> bool) -> Result<(), Error> {
+        // Collected first: deleting while iterating may skip entries.
+        let mut doomed = Vec::new();
+
+        for entry in self.nvs.keys() {
+            let (namespace, key) = entry.map_err(to_nvs_error)?;
+
+            if namespace == self.namespace && !Self::parse(&key).is_some_and(&keep) {
+                doomed.push(key);
+            }
+        }
+
+        for key in &doomed {
+            self.nvs
+                .delete(&self.namespace, key)
+                .map_err(to_nvs_error)?;
+        }
+
+        debug!("Removed {} entries", doomed.len());
+
+        Ok(())
+    }
+
     fn key(key: u16) -> Key {
         const DIGITS: &[u8; 16] = b"0123456789abcdef";
 
@@ -62,6 +87,15 @@ where
         }
 
         Key::from_array(&hex)
+    }
+
+    /// The key of a blob of this store, from its NVS key.
+    fn parse(key: &Key) -> Option<u16> {
+        let key = key.as_str();
+
+        (key.len() == 4)
+            .then(|| u16::from_str_radix(key, 16).ok())
+            .flatten()
     }
 }
 

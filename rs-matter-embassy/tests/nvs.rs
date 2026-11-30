@@ -125,6 +125,26 @@ fn stores_loads_and_removes() {
 }
 
 #[test]
+fn removes_all_but_what_it_keeps() {
+    let flash = Flash::new(MemFlash::from_bytes(IMAGE.to_vec()));
+
+    let mut store = flash.store(ESP_IDF_MATTER_NAMESPACE);
+
+    store.remove_all(|key| key == 0x1000).unwrap();
+
+    assert_eq!(load(&mut store, 0x0001), None);
+    assert_eq!(load(&mut store, 0x0104), None);
+    assert!(load(&mut store, 0x1000).is_some());
+
+    drop(store);
+
+    // Another namespace keeps its blobs.
+    let mut other = flash.store("other");
+
+    assert_eq!(load(&mut other, 0x0001), Some(vec![0xff]));
+}
+
+#[test]
 fn refuses_a_short_buffer() {
     let flash = Flash::new(MemFlash::new(4));
     let mut buf = vec![0; 8192];
