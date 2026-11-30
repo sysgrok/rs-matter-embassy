@@ -1,4 +1,5 @@
-//! Persistence: `SeqMapKvBlobStore` - an implementation of the `KvBlobStore` trait that uses the `sequential_storage::map` API
+//! Persistence: `SeqMapKvBlobStore` - an implementation of the `KvBlobStore` trait that uses the `sequential_storage::map` API;
+//! and, with the `esp-nvs` feature, `EspNvsKvBlobStore` - one over an NVS partition in the format of ESP-IDF
 
 use core::ops::Range;
 
@@ -17,6 +18,12 @@ use sequential_storage::map::{MapConfig, MapStorage};
 
 use crate::error::to_persist_error;
 use crate::fmt::Bytes;
+
+#[cfg(feature = "esp-nvs")]
+pub use esp_nvs::*;
+
+#[cfg(feature = "esp-nvs")]
+mod esp_nvs;
 
 /// How many keys `SeqMapKvBlobStore` tracks: the fabrics, plus room for the
 /// singleton, subscription and vendor keys

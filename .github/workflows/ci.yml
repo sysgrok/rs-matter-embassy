@@ -106,10 +106,11 @@ jobs:
         run: cargo build ${{ matrix.build }}
 
       # The tests are backend-independent; they run on the default (`trouble`) leg.
-      # `embassy-net` turns on the tests of its UDP sockets; `tcp` adds the TCP ones.
+      # `embassy-net` turns on the tests of its UDP sockets; `tcp` adds the TCP ones; `esp-nvs`
+      # those of `EspNvsKvBlobStore`.
       - name: Build | Clippy - tests
         if: matrix.backend == 'trouble'
-        run: cargo clippy --tests --features embassy-net --no-deps -- -Dwarnings
+        run: cargo clippy --tests --features embassy-net,esp-nvs --no-deps -- -Dwarnings
 
       - name: Build | Clippy - tests (tcp)
         if: matrix.backend == 'trouble'
@@ -117,7 +118,7 @@ jobs:
 
       - name: Test
         if: matrix.backend == 'trouble'
-        run: cargo test --features embassy-net
+        run: cargo test --features embassy-net,esp-nvs
 
       - name: Test (tcp)
         if: matrix.backend == 'trouble'

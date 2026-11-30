@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [?.??.?] - ????-??-??
+* New: Software Diagnostics (`sw_diag`): `EmbassySwDiag` reports the heap and the call stacks (`CallStack`, painted to measure how deep they went) as threads; `sw_diag::esp` has the main stack and the `esp-alloc` heap
+  * With the `executor-trace` feature, `sw_diag::trace` keeps how busy each executor is, and the polls of each task, from the trace hooks of `embassy-executor`, which it takes
+* New: the Thread active and pending timestamps and the delay, in Thread Network Diagnostics
+* New: `EspNvsKvBlobStore`, behind the `esp-nvs` feature: a `KvBlobStore` over an NVS partition in the format of ESP-IDF (the `esp-nvs` crate), with the keys of `rs-matter-espidf`, so that a node moving from ESP-IDF keeps its state
 * Breaking: on `rs-matter` 0.5, `openthread` 0.5 and `nrf-802154` 0.2
 * Fix: the Thread network scan finds the network names, as it uses an MLE Discovery scan (`OpenThread::discover`) rather than a beacon scan; it keeps the strongest answer of each network and reports the strongest networks first
   * Breaking: `OtNetCtl::new` takes the buffer for the scan results, `OtMatterResources::scan_results` (new: `OtScanResults`)
