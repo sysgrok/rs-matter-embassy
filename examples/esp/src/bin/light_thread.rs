@@ -40,6 +40,8 @@ use rs_matter_embassy::matter::utils::init::InitMaybeUninit;
 use rs_matter_embassy::matter::{clusters, devices, root_endpoint, BasicCommData};
 use rs_matter_embassy::rand::reseeding_csprng;
 use rs_matter_embassy::stack::MatterStack;
+use rs_matter_embassy::sw_diag::esp::{EspHeap, MAIN_STACK};
+use rs_matter_embassy::sw_diag::EmbassySwDiag;
 use rs_matter_embassy::wireless::esp::EspThreadRadio;
 use rs_matter_embassy::wireless::{EmbassyThread, EmbassyThreadNetwork};
 
@@ -76,6 +78,9 @@ esp_bootloader_esp_idf::esp_app_desc!();
 
 #[esp_rtos::main]
 async fn main(_s: Spawner) {
+    // So that Software Diagnostics can tell how deep the main stack goes
+    MAIN_STACK.paint();
+
     esp_println::logger::init_logger_from_env();
 
     info!("Starting...");
@@ -141,6 +146,10 @@ async fn main(_s: Spawner) {
         TestOnOffDeviceLogic::new(true),
     );
 
+    // The heap and the main stack, for Software Diagnostics
+    let stacks = [&MAIN_STACK];
+    let sw_diag = EmbassySwDiag::new(EspHeap, &stacks);
+
     // Chain our endpoint clusters
     let handler = EmptyHandler
         // The Endpoint 0 system clusters that are ours to provide.
@@ -152,7 +161,7 @@ async fn main(_s: Spawner) {
             |e, _| e == ROOT_ENDPOINT_ID,
             Async(MatterStack::<0, EmbassyThreadNetwork>::root_handler(
                 stack.matter(),
-                &(),
+                &sw_diag,
                 &mut weak_rand,
             )),
         )
@@ -218,7 +227,17 @@ const LIGHT_ENDPOINT_ID: u16 = 1;
 /// The Matter Light device Node
 const NODE: Node = Node {
     endpoints: &[
-        root_endpoint!(thread, thread_diag(mle_counts, mac_counts)),
+        root_endpoint!(
+            thread,
+            sw_diag(heap, watermarks, thread),
+            thread_diag(
+                mle_counts,
+                mac_counts,
+                active_timestamp,
+                pending_timestamp,
+                delay
+            )
+        ),
         Endpoint::new(
             LIGHT_ENDPOINT_ID,
             devices!(DEV_TYPE_ON_OFF_LIGHT),

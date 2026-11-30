@@ -11,6 +11,7 @@ exclude = ["examples"]
 #nimble-rs-sys = { git = "https://github.com/sysgrok/nimble-rs" }
 
 esp-hal = { git = "https://github.com/esp-rs/esp-hal" }
+esp-alloc = { git = "https://github.com/esp-rs/esp-hal" }
 esp-radio = { git = "https://github.com/esp-rs/esp-hal" }
 esp-radio-rtos-driver = { git = "https://github.com/esp-rs/esp-hal" }
 esp-metadata-generated = { git = "https://github.com/esp-rs/esp-hal" }
@@ -27,6 +28,7 @@ xtensa-lx-rt = { git = "https://github.com/esp-rs/esp-hal" }
 # changes that `esp-hal` does not build with, and two copies of it work side by side
 embassy-net = { git = "https://github.com/embassy-rs/embassy" }
 embassy-net-driver-channel = { git = "https://github.com/embassy-rs/embassy" }
+embassy-executor = { git = "https://github.com/embassy-rs/embassy" }
 embassy-time = { git = "https://github.com/embassy-rs/embassy" }
 embassy-time-driver = { git = "https://github.com/embassy-rs/embassy" }
 embassy-time-queue-utils = { git = "https://github.com/embassy-rs/embassy" }

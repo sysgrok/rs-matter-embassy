@@ -190,7 +190,12 @@ nimble-central = ["nimble", "nimble-rs/central"]
 embassy-net = ["dep:embassy-net", "dep:embassy-net-driver", "esp-radio?/wifi"]
 # Enable operational Matter-over-TCP transport over `embassy-net`.
 tcp = ["embassy-net?/tcp-listener"]
-esp = ["esp-radio", "esp-hal"]
+# How busy the executors are, and the polls of their tasks (`sw_diag::trace`), from the trace
+# hooks of `embassy-executor`.
+executor-trace = ["dep:embassy-executor", "embassy-executor/trace", "embassy-executor/metadata-name"]
+# `EspNvsKvBlobStore`, over an NVS partition in the format of ESP-IDF
+esp-nvs = ["dep:esp-nvs", "dep:embedded-storage"]
+esp = ["esp-radio", "esp-hal", "esp-alloc"]
 # Thread on the IEEE 802.15.4 radio of the ESP32 chips (`EspThreadRadio`). The chip has to be
 # selected on `openthread-driver-esp` too, e.g. `openthread-driver-esp/esp32c6`, as it does not
 # build for bare-metal targets without one.
@@ -282,7 +287,13 @@ rand_core010 = { package = "rand_core", version = "0.10" }
 rand_chacha = { version = "0.10", default-features = false }
 static_cell = "2"
 
+# The executors and tasks of `sw_diag::trace`
+embassy-executor = { version = "0.10", optional = true }
+
 embedded-storage-async = "0.4.1"
+# The flash of `EspNvsKvBlobStore`, and the NVS on it
+embedded-storage = { version = "0.3", optional = true }
+esp-nvs = { version = "0.6", optional = true, default-features = false }
 sequential-storage = "8"
 
 embassy-net = { version = "0.9.1", optional = true, features = ["udp", "ipv4", "ipv6", "multicast", "dhcpv4", "medium-ethernet"] }
@@ -314,6 +325,8 @@ rand_core = "0.9"
 # Only necessary when `rs-matter-embassy` is providing extra-sugar for the `esp32*` chips family
 esp-radio = { version = "1.0.0-beta.1", optional = true, features = ["ble"] }
 esp-hal = { version = "~1.2", optional = true, features = ["unstable"] }
+# The heap the ESP32 chips report to Software Diagnostics; `internal-heap-stats` keeps its high watermark
+esp-alloc = { version = "0.11", optional = true, default-features = false, features = ["internal-heap-stats"] }
 
 # Only necessary when `rs-matter-embassy` is providing extra-sugar for the RPi Pico W MCU
 cyw43 = { version = "0.7", optional = true, features = ["firmware-logs", "bluetooth"] }

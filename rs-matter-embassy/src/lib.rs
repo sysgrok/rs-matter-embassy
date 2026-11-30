@@ -41,6 +41,7 @@ pub mod ot;
 pub mod persist;
 pub mod rand;
 pub mod stack;
+pub mod sw_diag;
 pub mod utils;
 #[cfg(feature = "embassy-net")]
 // TODO: We need a dedicated "wifi" feature or at least a dedicated "esp-wifi" feature
