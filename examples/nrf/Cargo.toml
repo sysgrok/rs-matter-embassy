@@ -45,7 +45,8 @@ overflow-checks = false
 # release
 rs-matter = { git = "https://github.com/project-chip/rs-matter" }
 
-# TEMPORARY: TCP over OpenThread (esp-rs/openthread#133), until its release
+# TEMPORARY: openthread `main`, with TCP (esp-rs/openthread#133) and one UDP receive buffer
+# for all sockets (esp-rs/openthread#135), until its release
 openthread = { git = "https://github.com/esp-rs/openthread" }
 openthread-sys = { git = "https://github.com/esp-rs/openthread" }
 openthread-driver = { git = "https://github.com/esp-rs/openthread" }

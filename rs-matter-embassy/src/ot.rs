@@ -39,7 +39,7 @@ use crate::matter::error::Error;
 use crate::matter::error::ErrorCode;
 use crate::matter::persist::VENDOR_KEYS_START;
 use crate::matter::transport::network::mdns::{DottedName, MdnsRemoteService, MdnsTxt};
-use crate::matter::transport::network::{MatterRemoteService, MAX_RX_PACKET_SIZE};
+use crate::matter::transport::network::MatterRemoteService;
 use crate::matter::transport::MdnsResponder;
 use crate::matter::utils::cell::RefCell;
 use crate::matter::utils::futures::{select, select3, Coalesce};
@@ -59,9 +59,10 @@ pub mod openthread {
 /// The default number of UDP sockets in [`OtMatterResources`]: one, the Matter protocol's.
 pub const OT_MAX_UDP_SOCKETS_DEFAULT: usize = 1;
 
-/// The default size of the UDP receive buffer in [`OtMatterResources`]: one packet of the
-/// largest size Matter receives.
-pub const OT_UDP_RX_SZ_DEFAULT: usize = MAX_RX_PACKET_SIZE;
+/// The default size of the UDP receive buffer in [`OtMatterResources`]. The received packets of
+/// all sockets wait there until they are read, so it has room for a few, such as the blocks of a
+/// BDX transfer that arrive back to back.
+pub const OT_UDP_RX_BUF_SZ_DEFAULT: usize = 4096;
 
 /// The default number of SRP services in [`OtMatterResources`].
 pub const OT_MAX_SRP_RECORDS_DEFAULT: usize = 4;
@@ -105,15 +106,15 @@ const MAX_THREAD_SCAN_RESULTS: usize = 5;
 ///
 /// - `UDP_SOCKETS`: how many UDP sockets can exist at the same time: Matter's, and those
 ///   the application opens on the native stack
-/// - `UDP_RX_SZ`: the size of the UDP receive buffer, as `openthread`'s `OtUdpResources`
-///   takes it
+/// - `UDP_RX_BUF_SZ`: the size of the buffer where the received packets of all UDP sockets wait
+///   until they are read
 /// - `SRP_SVCS`: how many SRP services can be registered at the same time
 /// - `SRP_BUF_SZ`: the size of the SRP buffer
 /// - `SETTINGS_BUF_SZ`: the size of the buffer that holds the `openthread` settings before
 ///   they are persisted
 pub struct OtMatterResources<
     const UDP_SOCKETS: usize = OT_MAX_UDP_SOCKETS_DEFAULT,
-    const UDP_RX_SZ: usize = OT_UDP_RX_SZ_DEFAULT,
+    const UDP_RX_BUF_SZ: usize = OT_UDP_RX_BUF_SZ_DEFAULT,
     const SRP_SVCS: usize = OT_MAX_SRP_RECORDS_DEFAULT,
     const SRP_BUF_SZ: usize = OT_SRP_BUF_SZ_DEFAULT,
     const SETTINGS_BUF_SZ: usize = OT_SETTINGS_BUF_SZ_DEFAULT,
@@ -121,7 +122,7 @@ pub struct OtMatterResources<
     /// The OpenThread main resources
     pub ot: OtResources,
     /// The OpenThread UDP resources
-    pub udp: OtUdpResources<UDP_SOCKETS, UDP_RX_SZ>,
+    pub udp: OtUdpResources<UDP_SOCKETS, UDP_RX_BUF_SZ>,
     /// The OpenThread SRP resources
     pub srp: OtSrpResources<SRP_SVCS, SRP_BUF_SZ>,
     /// The OpenThread `RamSettings` buffer
@@ -134,11 +135,11 @@ pub struct OtMatterResources<
 
 impl<
         const UDP_SOCKETS: usize,
-        const UDP_RX_SZ: usize,
+        const UDP_RX_BUF_SZ: usize,
         const SRP_SVCS: usize,
         const SRP_BUF_SZ: usize,
         const SETTINGS_BUF_SZ: usize,
-    > OtMatterResources<UDP_SOCKETS, UDP_RX_SZ, SRP_SVCS, SRP_BUF_SZ, SETTINGS_BUF_SZ>
+    > OtMatterResources<UDP_SOCKETS, UDP_RX_BUF_SZ, SRP_SVCS, SRP_BUF_SZ, SETTINGS_BUF_SZ>
 {
     /// Create a new `OtMatterResources` instance
     pub const fn new() -> Self {
@@ -167,11 +168,12 @@ impl<
 
 impl<
         const UDP_SOCKETS: usize,
-        const UDP_RX_SZ: usize,
+        const UDP_RX_BUF_SZ: usize,
         const SRP_SVCS: usize,
         const SRP_BUF_SZ: usize,
         const SETTINGS_BUF_SZ: usize,
-    > Default for OtMatterResources<UDP_SOCKETS, UDP_RX_SZ, SRP_SVCS, SRP_BUF_SZ, SETTINGS_BUF_SZ>
+    > Default
+    for OtMatterResources<UDP_SOCKETS, UDP_RX_BUF_SZ, SRP_SVCS, SRP_BUF_SZ, SETTINGS_BUF_SZ>
 {
     fn default() -> Self {
         Self::new()
@@ -184,23 +186,23 @@ pub trait OtMatterResourcesAccess: Embedding + parts::OtMatterParts + 'static {}
 
 impl<
         const UDP_SOCKETS: usize,
-        const UDP_RX_SZ: usize,
+        const UDP_RX_BUF_SZ: usize,
         const SRP_SVCS: usize,
         const SRP_BUF_SZ: usize,
         const SETTINGS_BUF_SZ: usize,
     > OtMatterResourcesAccess
-    for OtMatterResources<UDP_SOCKETS, UDP_RX_SZ, SRP_SVCS, SRP_BUF_SZ, SETTINGS_BUF_SZ>
+    for OtMatterResources<UDP_SOCKETS, UDP_RX_BUF_SZ, SRP_SVCS, SRP_BUF_SZ, SETTINGS_BUF_SZ>
 {
 }
 
 impl<
         const UDP_SOCKETS: usize,
-        const UDP_RX_SZ: usize,
+        const UDP_RX_BUF_SZ: usize,
         const SRP_SVCS: usize,
         const SRP_BUF_SZ: usize,
         const SETTINGS_BUF_SZ: usize,
     > Embedding
-    for OtMatterResources<UDP_SOCKETS, UDP_RX_SZ, SRP_SVCS, SRP_BUF_SZ, SETTINGS_BUF_SZ>
+    for OtMatterResources<UDP_SOCKETS, UDP_RX_BUF_SZ, SRP_SVCS, SRP_BUF_SZ, SETTINGS_BUF_SZ>
 {
     const INIT: Self = Self::new();
 
@@ -211,12 +213,12 @@ impl<
 
 impl<
         const UDP_SOCKETS: usize,
-        const UDP_RX_SZ: usize,
+        const UDP_RX_BUF_SZ: usize,
         const SRP_SVCS: usize,
         const SRP_BUF_SZ: usize,
         const SETTINGS_BUF_SZ: usize,
     > parts::OtMatterParts
-    for OtMatterResources<UDP_SOCKETS, UDP_RX_SZ, SRP_SVCS, SRP_BUF_SZ, SETTINGS_BUF_SZ>
+    for OtMatterResources<UDP_SOCKETS, UDP_RX_BUF_SZ, SRP_SVCS, SRP_BUF_SZ, SETTINGS_BUF_SZ>
 {
     fn parts(&mut self) -> parts::Parts<'_> {
         parts::Parts {
