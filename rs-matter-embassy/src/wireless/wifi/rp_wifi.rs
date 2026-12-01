@@ -316,8 +316,10 @@ where
     R: Rng + Copy,
     P: Pool,
 {
+    // The tasks get the controller by reference, so the chain net-ctl type is a reference too,
+    // or the data model handler is compiled twice: for the operational task and for the others.
     type NetCtl<'a>
-        = crate::wifi::rp::Cyw43WifiController<'a>
+        = &'a crate::wifi::rp::Cyw43WifiController<'a>
     where
         Self: 'a;
 
