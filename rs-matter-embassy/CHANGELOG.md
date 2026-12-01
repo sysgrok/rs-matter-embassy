@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [?.??.?] - ????-??-??
+* New: `EspWifiRadio::with_controller_config`, for the configuration of the `esp-radio` Wi-Fi controller, such as fewer static RX buffers
 * New: the node sizes the `openthread` resources: `OtMatterResources` takes the sizes as const generics, which default to the `OT_*_DEFAULT` constants, and `EmbassyThreadNetwork`, `EmbassyAnyNetwork` and `OtNetContext` take the resources type (`OtMatterResourcesAccess`), e.g. `EmbassyThreadNetwork<ThreadNetworks, OtMatterResources<1, 4096>>`
   * Breaking: where Rust does not infer them, the defaults have to be named, e.g. `<OtNetContext>::new()`
 * New: the node sizes the Matter-over-TCP buffers of `embassy-net` the same way: `EnetMatterTcpBuffers` takes the sizes as const generics, which default to the `ENET_*_DEFAULT` constants, and `EmbassyEthNetwork`, `EmbassyWifiNetwork`, `EmbassyAnyNetwork` and `EmbassyNetContext` take the buffers type (`EnetMatterTcpBuffersAccess`)

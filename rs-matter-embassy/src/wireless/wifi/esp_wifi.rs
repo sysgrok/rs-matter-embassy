@@ -13,7 +13,7 @@ use super::EmbassyWifi;
 
 pub use esp_radio::wifi::scan::{ScanConfig, ScanTypeConfig};
 pub use esp_radio::wifi::sta::ScanMethod;
-pub use esp_radio::wifi::{Protocol, Protocols};
+pub use esp_radio::wifi::{ControllerConfig, Protocol, Protocols};
 
 pub use crate::wifi::esp::WifiConfig;
 
@@ -22,6 +22,7 @@ pub struct EspWifiRadio<'d> {
     wifi_peripheral: esp_hal::peripherals::WIFI<'d>,
     bt_peripheral: esp_hal::peripherals::BT<'d>,
     wifi_config: WifiConfig,
+    controller_config: ControllerConfig,
 }
 
 impl<'d> EspWifiRadio<'d> {
@@ -38,12 +39,21 @@ impl<'d> EspWifiRadio<'d> {
             wifi_peripheral,
             bt_peripheral,
             wifi_config: WifiConfig::new(),
+            controller_config: ControllerConfig::default(),
         }
     }
 
     /// Supply the ESP Wi-Fi configuration for scanning, 802.11 protocols, and station association.
     pub const fn with_wifi_config(mut self, wifi_config: WifiConfig) -> Self {
         self.wifi_config = wifi_config;
+        self
+    }
+
+    /// Supply the configuration of the `esp-radio` Wi-Fi controller, such as how many buffers
+    /// it has. During concurrent commissioning, its `sta_disconnected_pm` is turned off, so that
+    /// BLE can advertise.
+    pub fn with_controller_config(mut self, controller_config: ControllerConfig) -> Self {
+        self.controller_config = controller_config;
         self
     }
 }
@@ -64,7 +74,7 @@ where
     {
         let mut controller = unwrap!(esp_radio::wifi::WifiController::new(
             self.radio.wifi_peripheral.reborrow(),
-            esp_radio::wifi::ControllerConfig::default(),
+            self.radio.controller_config.clone(),
         ));
 
         // esp32c6-specific - need to boost the power to get a good signal
@@ -102,7 +112,10 @@ where
         // `false` until esp-hal PR #6144, which made it configurable with the ESP-IDF default (`true`).
         let mut controller = unwrap!(esp_radio::wifi::WifiController::new(
             self.radio.wifi_peripheral.reborrow(),
-            esp_radio::wifi::ControllerConfig::default().with_sta_disconnected_pm(false),
+            self.radio
+                .controller_config
+                .clone()
+                .with_sta_disconnected_pm(false),
         ));
 
         // esp32c6-specific - need to boost the power to get a good signal
