@@ -134,7 +134,7 @@ fn create_radio(
     peripheral: esp_hal::peripherals::IEEE802154<'_>,
     rx_queue_size: Option<usize>,
 ) -> EspRadio<'_> {
-    let radio = EspRadio::new(Ieee802154::new(peripheral));
+    let radio = EspRadio::new(unwrap!(Ieee802154::new(peripheral)));
 
     match rx_queue_size {
         Some(rx_queue_size) => radio.with_rx_queue_size(rx_queue_size),

@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [?.??.?] - ????-??-??
+* New: on esp-hal `main`, an ESP image can have both the Wi-Fi and the Thread radio (esp-rs/esp-hal#6990), and `EmbassyAnyNetwork` runs one of them
 * Fix: the ESP and RP Wi-Fi drivers name their network controller by reference, as they hand it to the stack, so the data model handler is compiled once rather than twice
 * New: `EspWifiRadio::with_controller_config`, for the configuration of the `esp-radio` Wi-Fi controller, such as fewer static RX buffers
 * New: the node sizes the `openthread` resources: `OtMatterResources` takes the sizes as const generics, which default to the `OT_*_DEFAULT` constants, and `EmbassyThreadNetwork`, `EmbassyAnyNetwork` and `OtNetContext` take the resources type (`OtMatterResourcesAccess`), e.g. `EmbassyThreadNetwork<ThreadNetworks, OtMatterResources<1, 4096>>`

@@ -140,7 +140,7 @@ async fn main(_s: Spawner) {
 
     let mut ot_settings = RamSettings::new(&mut ot_resources.settings_buf);
 
-    let mut radio = EspRadio::new(Ieee802154::new(peripherals.IEEE802154));
+    let mut radio = EspRadio::new(Ieee802154::new(peripherals.IEEE802154).unwrap());
     let radio_caps = radio.init().await.unwrap();
 
     let ot = OpenThread::new_with(
