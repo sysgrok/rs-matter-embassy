@@ -22,7 +22,6 @@ use esp_alloc::heap_allocator;
 use esp_backtrace as _;
 use esp_hal::ram;
 use esp_hal::timer::timg::TimerGroup;
-use esp_metadata_generated::memory_range;
 
 use log::info;
 
@@ -92,8 +91,7 @@ const HEAP_SIZE: usize = 100 * 1024;
 #[cfg(feature = "esp32")]
 const HEAP_SIZE: usize = 140 * 1024;
 
-const RECLAIMED_RAM: usize =
-    memory_range!("DRAM2_UNINIT").end - memory_range!("DRAM2_UNINIT").start;
+const RECLAIMED_RAM: usize = esp_bootloader_esp_idf::RECLAIMED_MEMORY_SIZE;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 

@@ -18,7 +18,6 @@ use esp_alloc::heap_allocator;
 use esp_backtrace as _;
 use esp_hal::ram;
 use esp_hal::timer::timg::TimerGroup;
-use esp_metadata_generated::memory_range;
 
 use log::info;
 
@@ -71,8 +70,7 @@ const BUMP_SIZE: usize = 25000 + BTP_BUMP_SIZE;
 /// Heap strictly necessary only for Thread+BLE and for the only Matter dependency which needs (~4KB) alloc - `x509`
 const HEAP_SIZE: usize = 100 * 1024;
 
-const RECLAIMED_RAM: usize =
-    memory_range!("DRAM2_UNINIT").end - memory_range!("DRAM2_UNINIT").start;
+const RECLAIMED_RAM: usize = esp_bootloader_esp_idf::RECLAIMED_MEMORY_SIZE;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 

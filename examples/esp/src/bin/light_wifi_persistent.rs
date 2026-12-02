@@ -31,7 +31,6 @@ use esp_hal::gpio::{Input, InputConfig, Pull};
 use esp_hal::ram;
 use esp_hal::timer::timg::TimerGroup;
 use esp_hal::Blocking;
-use esp_metadata_generated::memory_range;
 
 use log::{info, warn};
 
@@ -105,8 +104,7 @@ const HEAP_SIZE: usize = 100 * 1024;
 #[cfg(feature = "esp32")]
 const HEAP_SIZE: usize = 140 * 1024;
 
-const RECLAIMED_RAM: usize =
-    memory_range!("DRAM2_UNINIT").end - memory_range!("DRAM2_UNINIT").start;
+const RECLAIMED_RAM: usize = esp_bootloader_esp_idf::RECLAIMED_MEMORY_SIZE;
 
 const RESET_SECS: u64 = 3;
 

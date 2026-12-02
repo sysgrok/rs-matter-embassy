@@ -56,7 +56,6 @@ use esp_hal::gpio::{Input, InputConfig, Pull};
 use esp_hal::ram;
 use esp_hal::timer::timg::TimerGroup;
 use esp_hal::Blocking;
-use esp_metadata_generated::memory_range;
 
 use log::{info, warn};
 
@@ -111,8 +110,7 @@ const BUMP_SIZE: usize = 23000 + BTP_BUMP_SIZE;
 /// Heap strictly necessary only for Thread+BLE and for the only Matter dependency which needs (~4KB) alloc - `x509`
 const HEAP_SIZE: usize = 100 * 1024;
 
-const RECLAIMED_RAM: usize =
-    memory_range!("DRAM2_UNINIT").end - memory_range!("DRAM2_UNINIT").start;
+const RECLAIMED_RAM: usize = esp_bootloader_esp_idf::RECLAIMED_MEMORY_SIZE;
 
 /// How long the BOOT button has to be held to factory-reset the device.
 const RESET_SECS: u64 = 3;

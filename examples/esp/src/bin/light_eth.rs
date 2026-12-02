@@ -19,7 +19,6 @@ use esp_alloc::heap_allocator;
 use esp_backtrace as _;
 use esp_hal::ram;
 use esp_hal::timer::timg::TimerGroup;
-use esp_metadata_generated::memory_range;
 use esp_radio::wifi::sta::StationConfig;
 use esp_radio::wifi::{AuthenticationMethodConfig, Config, WifiController};
 
@@ -87,8 +86,7 @@ const HEAP_SIZE: usize = 100 * 1024;
 #[cfg(feature = "esp32")]
 const HEAP_SIZE: usize = 140 * 1024;
 
-const RECLAIMED_RAM: usize =
-    memory_range!("DRAM2_UNINIT").end - memory_range!("DRAM2_UNINIT").start;
+const RECLAIMED_RAM: usize = esp_bootloader_esp_idf::RECLAIMED_MEMORY_SIZE;
 
 const WIFI_SSID: &str = env!("WIFI_SSID");
 const WIFI_PASS: &str = env!("WIFI_PASS");
