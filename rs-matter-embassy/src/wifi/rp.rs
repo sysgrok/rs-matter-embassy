@@ -1,6 +1,6 @@
 use core::cell::Cell;
 
-use cyw43::{Control, JoinOptions, ScanOptions};
+use cyw43::{Control, JoinAuth, JoinError, JoinOptions, ScanOptions};
 
 use crate::fmt::Bytes;
 
@@ -16,7 +16,7 @@ use crate::matter::error::{Error, ErrorCode};
 use crate::matter::tlv::Nullable;
 use crate::matter::utils::sync::blocking::Mutex;
 use crate::matter::utils::sync::IfMutex;
-use crate::matter::utils::timers::{Duration, Timer};
+use crate::matter::utils::timers::{with_timeout, Duration, Timer};
 
 /// An adaptor from the `cyw43` Wifi controller API to the `rs-matter` Wifi controller API
 pub struct Cyw43WifiController<'a>(
@@ -105,9 +105,7 @@ impl NetCtl for Cyw43WifiController<'_> {
         self.2.lock(|rssi| rssi.set(None));
         info!("Disconnected from current Wifi AP (if any)");
 
-        ctl.join(ssid, JoinOptions::new(pass)) // TODO: Try with something else besides Wpa2Wpa3
-            .await
-            .map_err(to_ctl_err)?;
+        join_with_retry(&mut ctl, ssid, pass).await?;
 
         self.1.lock(|connected| {
             info!("Wifi state updated: {} -> {}", connected.get(), true);
@@ -198,8 +196,86 @@ impl WifiDiag for Cyw43WifiController<'_> {
     }
 }
 
-fn to_ctl_err(e: cyw43::JoinError) -> NetCtlError {
-    error!("Wifi error: {:?}", debug2format!(e));
+const JOIN_ROUNDS: usize = 2;
+const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
+const JOIN_RETRY_DELAY: Duration = Duration::from_millis(500);
 
-    NetCtlError::OtherConnectionFailure
+/// CYW43 can transiently fail a join right after `leave()` or while BLE coex is active,
+/// and some WPA2-only APs reject WPA2/WPA3 SAE, so retry and fall back to WPA2.
+async fn join_with_retry(
+    ctl: &mut Control<'_>,
+    ssid: &str,
+    pass: &[u8],
+) -> Result<(), NetCtlError> {
+    // Matter sends an empty passphrase for an open network
+    let auths: &[JoinAuth] = if pass.is_empty() {
+        &[JoinAuth::Open]
+    } else {
+        &[JoinAuth::Wpa2Wpa3, JoinAuth::Wpa2]
+    };
+    let attempts = auths
+        .iter()
+        .copied()
+        .cycle()
+        .take(auths.len() * JOIN_ROUNDS);
+
+    let mut last_err = NetCtlError::OtherConnectionFailure;
+    for (n, auth) in attempts.enumerate() {
+        if n > 0 {
+            Timer::after(JOIN_RETRY_DELAY).await;
+        }
+
+        // cyw43's join waits on firmware events with no deadline; it is cancel-safe
+        let Ok(result) = with_timeout(JOIN_TIMEOUT, ctl.join(ssid, join_options(auth, pass))).await
+        else {
+            warn!("Wifi join attempt {} ({:?}) timed out", n + 1, auth);
+            last_err = NetCtlError::OtherConnectionFailure;
+            continue;
+        };
+        let Err(e) = result else {
+            return Ok(());
+        };
+
+        warn!(
+            "Wifi join attempt {} ({:?}) failed: {:?}",
+            n + 1,
+            auth,
+            debug2format!(e)
+        );
+        let permanent = is_permanent(auth, &e);
+        last_err = to_ctl_err(e);
+        if permanent {
+            break;
+        }
+    }
+
+    error!("Wifi join failed: {:?}", debug2format!(last_err));
+    Err(last_err)
+}
+
+fn join_options(auth: JoinAuth, pass: &[u8]) -> JoinOptions<'_> {
+    if auth == JoinAuth::Open {
+        return JoinOptions::new_open();
+    }
+    let mut opts = JoinOptions::new(pass);
+    opts.auth = auth;
+    opts
+}
+
+/// `InvalidPassphrase` is cyw43's local length check. An auth failure under plain WPA2 means a
+/// wrong password; under WPA2/WPA3 it may be an AP rejecting SAE, so the WPA2 attempt still runs.
+fn is_permanent(auth: JoinAuth, e: &JoinError) -> bool {
+    match e {
+        JoinError::InvalidPassphrase => true,
+        JoinError::AuthenticationFailure => auth == JoinAuth::Wpa2,
+        _ => false,
+    }
+}
+
+fn to_ctl_err(e: JoinError) -> NetCtlError {
+    match e {
+        JoinError::NetworkNotFound => NetCtlError::NetworkNotFound,
+        JoinError::AuthenticationFailure | JoinError::InvalidPassphrase => NetCtlError::AuthFailure,
+        _ => NetCtlError::OtherConnectionFailure,
+    }
 }
