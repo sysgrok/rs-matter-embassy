@@ -253,7 +253,7 @@ impl NetCtl for EspWifiController<'_> {
             .map_err(to_ctl_err)?;
         info!("Wifi configuration updated");
 
-        ctl.connect_async().await.map_err(to_ctl_err2)?;
+        ctl.connect_async().await.map_err(|e| to_ctl_err2(&e))?;
 
         self.connected.lock(|connected| {
             info!("Wifi state updated: {} -> {}", connected.get(), true);
@@ -369,14 +369,14 @@ fn to_ctl_err(e: WifiError) -> NetCtlError {
     }
 }
 
-fn to_ctl_err2(e: ConnectionError) -> NetCtlError {
+fn to_ctl_err2(e: &ConnectionError) -> NetCtlError {
     match e {
         ConnectionError::Failed(e) => {
             error!("Connection error: {:?}", e);
 
             NetCtlError::OtherConnectionFailure
         }
-        ConnectionError::WifiError(e) => to_ctl_err(e),
+        ConnectionError::WifiError(e) => to_ctl_err(*e),
         _ => {
             error!("Connection error: {:?}", e);
 

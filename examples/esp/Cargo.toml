@@ -132,7 +132,7 @@ esp-rtos = { version = "0.4", features = ["esp-radio", "embassy"] }
 esp-alloc = { version = "0.11" }
 esp-println = { version = "0.18", features = ["log-04"] }
 esp-radio = { version = "1.0.0-beta.1", features = ["ble", "log-04", "unstable"] }
-esp-bootloader-esp-idf = { version = "0.6", features = ["log-04", "embedded-storage"] }
+esp-bootloader-esp-idf = { version = "0.6", features = ["log-04", "unstable-hal", "embedded-storage"] }
 # `default-features = false`: the BLE host backend is selected by this crate's `trouble` /
 # `nimble` features instead, as the `trouble` default would collide with `nimble`. Everything
 # else the defaults used to bring in (`rustcrypto`) is named explicitly.

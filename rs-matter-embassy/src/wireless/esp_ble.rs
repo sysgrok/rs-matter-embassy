@@ -47,6 +47,8 @@ impl<R> GattPeripheral for EspGattPeripheral<'_, '_, R>
 where
     R: Rng + Copy,
 {
+    // Most of the future is trouble-host's own run state
+    #[allow(clippy::large_futures)]
     async fn run(
         &mut self,
         btp: &Btp,

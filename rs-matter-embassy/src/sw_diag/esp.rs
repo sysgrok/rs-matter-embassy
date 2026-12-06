@@ -55,7 +55,7 @@ const fn parse(value: &str) -> usize {
     let mut index = 0;
 
     while index < bytes.len() {
-        assert!(bytes[index].is_ascii_digit(), "not a number");
+        ::core::assert!(bytes[index].is_ascii_digit(), "not a number");
 
         value = value * 10 + (bytes[index] - b'0') as usize;
         index += 1;

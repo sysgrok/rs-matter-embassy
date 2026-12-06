@@ -107,6 +107,16 @@ jobs:
         if: matrix.backend == 'trouble'
         run: cargo clippy --features log,openthread,openthread-tcp --no-deps -- -Dwarnings
 
+      # The ESP code with `defmt`, for the ESP32-C6, with Thread and Wi-Fi. The ESP examples
+      # use `log` and do not lint this crate, so nothing else covers it. Backend-independent.
+      - name: Setup | Rust riscv32imac-unknown-none-elf
+        if: matrix.backend == 'trouble'
+        run: rustup target add riscv32imac-unknown-none-elf
+
+      - name: Build | Clippy - esp, defmt
+        if: matrix.backend == 'trouble'
+        run: export DEFMT_LOG=trace; cargo clippy --target riscv32imac-unknown-none-elf --features defmt,esp-thread,embassy-net,esp-hal/esp32c6,esp-hal/defmt,esp-radio/esp32c6,esp-radio/defmt,esp-radio/unstable,openthread-driver-esp/esp32c6 --no-deps -- -Dwarnings
+
       - name: Build | Compile
         run: cargo build ${{ matrix.build }}
 
