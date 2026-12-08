@@ -58,7 +58,6 @@ openthread-driver-nrf = { git = "https://github.com/esp-rs/openthread" }
 # once (`embassy-time-driver`, `embassy-time-queue-utils`). Not `embassy-sync`: `main` has breaking
 # changes that `esp-hal` does not build with, and two copies of it work side by side
 embassy-net = { git = "https://github.com/embassy-rs/embassy" }
-embassy-net-driver-channel = { git = "https://github.com/embassy-rs/embassy" }
 embassy-time = { git = "https://github.com/embassy-rs/embassy" }
 embassy-time-driver = { git = "https://github.com/embassy-rs/embassy" }
 embassy-time-queue-utils = { git = "https://github.com/embassy-rs/embassy" }

@@ -50,9 +50,6 @@ embassy-nrf = { git = "https://github.com/embassy-rs/embassy" }
 embassy-rp = { git = "https://github.com/embassy-rs/embassy" }
 cyw43 = { git = "https://github.com/embassy-rs/embassy" }
 cyw43-pio = { git = "https://github.com/embassy-rs/embassy" }
-# `esp-radio` takes `xarxa-driver` from crates.io. This has to be the revision embassy-net
-# uses, or the Wi-Fi driver implements another `Driver` trait than the one embassy-net wants
-xarxa-driver = { git = "https://github.com/embassy-rs/xarxa", rev = "b13f21360587d4e021c9798a49e7a0d36468f693" }
 
 [profile.release]
 opt-level = "z"

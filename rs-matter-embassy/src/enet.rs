@@ -890,7 +890,10 @@ impl NetworkSend for &EnetSocket<'_> {
     async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), Error> {
         let addr = addr.udp().ok_or(ErrorCode::NoNetworkInterface)?;
 
-        self.socket.send_to(data, addr).await.map_err(to_net_error)
+        self.socket
+            .send_slice(data, addr)
+            .await
+            .map_err(to_net_error)
     }
 }
 
@@ -902,7 +905,19 @@ impl NetworkReceive for &EnetSocket<'_> {
     }
 
     async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
-        let (len, meta) = self.socket.recv_from(buffer).await.map_err(to_net_error)?;
+        let (packet, meta) = self.socket.recv().await.map_err(to_net_error)?;
+
+        // As the `openthread` UDP sockets do
+        let len = packet.len().min(buffer.len());
+        if len < packet.len() {
+            warn!(
+                "Truncated RX UDP datagram of {} bytes to the {} bytes of the buffer",
+                packet.len(),
+                len
+            );
+        }
+
+        buffer[..len].copy_from_slice(&packet[..len]);
 
         Ok((len, Address::Udp(meta.remote_addr.into())))
     }
