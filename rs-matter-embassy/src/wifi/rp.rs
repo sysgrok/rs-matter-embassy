@@ -18,6 +18,10 @@ use crate::matter::utils::sync::blocking::Mutex;
 use crate::matter::utils::sync::IfMutex;
 use crate::matter::utils::timers::{with_timeout, Duration, Timer};
 
+const JOIN_ROUNDS: usize = 2;
+const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
+const JOIN_RETRY_DELAY: Duration = Duration::from_millis(500);
+
 /// An adaptor from the `cyw43` Wifi controller API to the `rs-matter` Wifi controller API
 pub struct Cyw43WifiController<'a>(
     IfMutex<Control<'a>>,
@@ -196,10 +200,6 @@ impl WifiDiag for Cyw43WifiController<'_> {
     }
 }
 
-const JOIN_ROUNDS: usize = 2;
-const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
-const JOIN_RETRY_DELAY: Duration = Duration::from_millis(500);
-
 /// CYW43 can transiently fail a join right after `leave()` or while BLE coex is active,
 /// and some WPA2-only APs reject WPA2/WPA3 SAE, so retry and fall back to WPA2.
 async fn join_with_retry(
@@ -236,12 +236,7 @@ async fn join_with_retry(
             return Ok(());
         };
 
-        warn!(
-            "Wifi join attempt {} ({:?}) failed: {:?}",
-            n + 1,
-            auth,
-            debug2format!(e)
-        );
+        warn!("Wifi join attempt {} ({:?}) failed: {:?}", n + 1, auth, e);
         let permanent = is_permanent(auth, &e);
         last_err = to_ctl_err(e);
         if permanent {
@@ -249,7 +244,7 @@ async fn join_with_retry(
         }
     }
 
-    error!("Wifi join failed: {:?}", debug2format!(last_err));
+    error!("Wifi join failed: {:?}", last_err);
     Err(last_err)
 }
 
