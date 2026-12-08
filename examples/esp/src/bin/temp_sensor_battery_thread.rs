@@ -77,10 +77,10 @@ use rs_matter_embassy::matter::dm::devices::test::{
 use rs_matter_embassy::matter::dm::devices::DEV_TYPE_ROOT_NODE;
 use rs_matter_embassy::matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter_embassy::matter::dm::{
-    Async, AsyncHandler, Cluster, Dataver, DeviceType, EmptyHandler, Endpoint, HandlerContext,
-    MatchContext, Node, ReadContext, ReadReply,
+    Async, AsyncHandler, Cluster, Dataver, DeviceType, DmError, DmErrorCode, EmptyHandler,
+    Endpoint, HandlerContext, IMStatusCode, MatchContext, Node, ReadContext, ReadReply,
 };
-use rs_matter_embassy::matter::error::{Error, ErrorCode};
+use rs_matter_embassy::matter::error::Error;
 use rs_matter_embassy::matter::persist::KvBlobStore;
 use rs_matter_embassy::matter::tlv::Nullable;
 use rs_matter_embassy::matter::utils::futures::{select, select3, Coalesce, Either};
@@ -409,8 +409,8 @@ impl SleptClock {
 struct ClockKeeper<'a>(&'a Matter<'a>);
 
 impl AsyncHandler for ClockKeeper<'_> {
-    async fn read(&self, _ctx: impl ReadContext, _reply: impl ReadReply) -> Result<(), Error> {
-        Err(ErrorCode::AttributeNotFound.into())
+    async fn read(&self, _ctx: impl ReadContext, _reply: impl ReadReply) -> Result<(), DmError> {
+        Err(DmErrorCode::Status(IMStatusCode::UnsupportedAttribute).into())
     }
 
     fn bump_dataver(&self, _ctx: impl MatchContext) {}
