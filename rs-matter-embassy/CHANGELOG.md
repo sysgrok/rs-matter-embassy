@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [?.??.?] - ????-??-??
+* New: over `embassy-net`, routes to the prefixes that routers advertise in Route Information Options, such as those of Thread networks behind border routers, which `embassy-net` ignores (`XARXA_ROUTE_COUNT=19` for the 16 Matter asks for)
+  * Breaking: `create_enet_stack` returns an `EnetRunner`, which keeps them, rather than the `embassy-net` `Runner`
 * New: over `embassy-net`, the node also gets routable IPv6 addresses (ULA / GUA) with SLAAC, besides the link-local one, so that controllers in other subnets can reach it; room for the three Matter asks for needs `XARXA_IFACE_ADDR_COUNT=5` and `XARXA_SLAAC_PREFIX_COUNT=3` (see `create_enet_stack`)
 * Breaking: Matter runs over TCP with one of the new `large-buffers-*` features, which enable those of `rs-matter` and `tcp`; with `tcp` alone, the application has TCP sockets over `embassy-net`, and Matter stays on UDP
 * New: the build fails when `embassy-net` has room for fewer sockets than the Matter stack opens (`XARXA_UDP_SOCKET_COUNT`, `XARXA_TCP_SOCKET_COUNT`; see `EnetStack`)

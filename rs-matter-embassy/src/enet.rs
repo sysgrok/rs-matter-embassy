@@ -15,10 +15,15 @@ use embassy_net::driver::{
     NotSupported, RxWanted,
 };
 use embassy_net::iface::Iface;
+use embassy_net::raw::RawSocket;
+use embassy_net::route::{Route, RouteOrigin};
 #[cfg(feature = "_matter-tcp")]
 use embassy_net::tcp::{TcpListener, TcpReader, TcpSocket, TcpWriter};
 use embassy_net::udp::UdpSocket;
-use embassy_net::wire::{HardwareAddress, IpAddr as EnetIpAddr, ListenSocketAddr};
+use embassy_net::wire::{
+    HardwareAddress, Icmpv6Message, Icmpv6Packet, IpAddr as EnetIpAddr, IpCidr, IpProtocol,
+    IpVersion, Ipv6Cidr, Ipv6Packet, ListenSocketAddr, NdiscOptionType, NdiscOptions,
+};
 use embassy_net::{Pool, Runner, Stack, StackStorage};
 
 use crate::error::to_net_error;
@@ -30,14 +35,14 @@ use crate::matter::transport::network::tcp::FRAME_HDR_LEN;
 use crate::matter::transport::network::{Address, NetworkMulticast, NetworkReceive, NetworkSend};
 #[cfg(feature = "_matter-tcp")]
 use crate::matter::transport::MAX_RX_BUF_SIZE;
-use crate::matter::utils::futures::select;
+use crate::matter::utils::futures::{join, select};
 use crate::matter::utils::init::{init, init_array_from_fn, zeroed, Init, UnsafeCellInit};
 use crate::matter::utils::storage::Vec;
 use crate::matter::utils::sync::blocking::Mutex;
 #[cfg(feature = "_matter-tcp")]
 use crate::matter::utils::sync::IfMutex;
 use crate::matter::utils::sync::MaybeSend;
-use crate::matter::utils::timers::{Duration, Timer};
+use crate::matter::utils::timers::{Duration, Instant, Timer};
 #[cfg(feature = "_matter-tcp")]
 use crate::stack::net::NetTcpStack;
 use crate::stack::net::{NativeStackId, NativeTask, NetSocket, NetStack};
@@ -129,19 +134,26 @@ where
 
 const TIMEOUT_PERIOD_SECS: u8 = 5;
 
+/// The type of the Route Information Option of router advertisements (RFC 4191)
+const NDISC_ROUTE_INFORMATION: u8 = 24;
+
 /// Create an `embassy-net` stack suitable for the `rs-matter` stack, with `driver` as its only
 /// interface:
 /// - IPv6 with the link-local address derived from the MAC address, which `embassy-net`
 ///   assigns by itself
 /// - IPv6 with SLAAC, for routable (ULA / GUA) addresses from the prefixes that routers
 ///   advertise, so that controllers in other subnets can reach the node too
+/// - IPv6 routes to the prefixes that routers advertise as reachable via them, such as those of
+///   Thread networks behind border routers, which [`EnetRunner`] installs
 /// - IPv4 with DHCPv4; strictly speaking this is not necessary for the Matter stack, but it is
 ///   useful in that the `rs-matter` mDNS responder would also answer IPv4 queries
 ///
-/// Matter asks for room for at least three routable IPv6 addresses. With the defaults of
-/// `embassy-net`, the interface has room for two, besides the link-local and the IPv4 address.
-/// Three need `XARXA_IFACE_ADDR_COUNT=5` and `XARXA_SLAAC_PREFIX_COUNT=3`, in the environment or
-/// in the `[env]` section of `.cargo/config.toml` (see `embassy_net::config`).
+/// Matter asks for room for at least three routable IPv6 addresses and 16 such routes. With the
+/// defaults of `embassy-net`, the interface has room for two addresses, besides the link-local
+/// and the IPv4 address, and the stack for four routes, three of which can be default routes.
+/// Matter's numbers need `XARXA_IFACE_ADDR_COUNT=5`, `XARXA_SLAAC_PREFIX_COUNT=3` and
+/// `XARXA_ROUTE_COUNT=19`, in the environment or in the `[env]` section of `.cargo/config.toml`
+/// (see `embassy_net::config`).
 ///
 /// Returns the interface, and the runner of the stack.
 pub fn create_enet_stack<'d, P>(
@@ -149,7 +161,7 @@ pub fn create_enet_stack<'d, P>(
     pool: &'d mut EnetPool<P>,
     storage: &'d mut EnetStackStorage,
     seed: u64,
-) -> Result<(Iface<'d>, Runner<'d>), Error>
+) -> Result<(Iface<'d>, EnetRunner<'d>), Error>
 where
     P: Pool,
 {
@@ -163,7 +175,168 @@ where
         .set_slaac(Some(Default::default()))
         .map_err(to_net_error)?;
 
-    Ok((iface, runner))
+    Ok((iface, EnetRunner { runner, iface }))
+}
+
+/// The runner of an `embassy-net` stack created with [`create_enet_stack`]
+pub struct EnetRunner<'d> {
+    runner: Runner<'d>,
+    iface: Iface<'d>,
+}
+
+impl EnetRunner<'_> {
+    /// Run the stack, and keep the routes of the Route Information Options of router
+    /// advertisements, which `embassy-net` ignores
+    pub async fn run(&mut self) -> ! {
+        join(self.runner.run(), run_route_info(self.iface)).await.0
+    }
+}
+
+/// A Route Information Option of a router advertisement: a prefix reachable via the router
+struct RouteInfo {
+    prefix: Ipv6Cidr,
+    /// In seconds; `u32::MAX` is forever
+    lifetime: u32,
+}
+
+impl RouteInfo {
+    /// Parse the data of the option: everything after its type and length
+    fn parse(data: &[u8]) -> Option<Self> {
+        let [prefix_len, flags, l0, l1, l2, l3, prefix @ ..] = data else {
+            return None;
+        };
+
+        let prefix_len = *prefix_len;
+
+        // The reserved route preference, and a prefix longer than the option
+        if flags & 0x18 == 0x10 || prefix.len() > 16 || prefix.len() * 8 < prefix_len as usize {
+            return None;
+        }
+
+        let mut octets = [0; 16];
+        octets[..prefix.len()].copy_from_slice(prefix);
+        let mask = u128::MAX
+            .checked_shl(128 - u32::from(prefix_len))
+            .unwrap_or(0);
+        let addr = Ipv6Addr::from_bits(u128::from_be_bytes(octets) & mask);
+
+        // The default route comes with the router lifetime, which SLAAC takes
+        if prefix_len == 0 || addr.is_unicast_link_local() || addr.is_multicast() {
+            return None;
+        }
+
+        Some(Self {
+            prefix: Ipv6Cidr::new(addr, prefix_len),
+            lifetime: u32::from_be_bytes([*l0, *l1, *l2, *l3]),
+        })
+    }
+
+    /// Install or refresh the route via `router`, or remove it if the lifetime is zero
+    fn apply(&self, iface: Iface<'_>, router: Ipv6Addr, now: Instant) {
+        let routes = iface.stack().routes();
+        let cidr = IpCidr::V6(self.prefix);
+        let via_router = EnetIpAddr::V6(router);
+        let handle = iface.handle();
+
+        let mut known = false;
+        routes.retain(|route| {
+            let this = route.origin == RouteOrigin::Manual
+                && route.cidr == cidr
+                && route.via_router == via_router
+                && route.iface == handle;
+            known |= this;
+            !this
+        });
+
+        if self.lifetime == 0 {
+            if known {
+                info!("Route to {} via {} withdrawn", cidr, router);
+            }
+
+            return;
+        }
+
+        let route = Route {
+            cidr,
+            via_router,
+            iface: handle,
+            origin: RouteOrigin::Manual,
+            preferred_until: None,
+            expires_at: (self.lifetime != u32::MAX)
+                .then(|| now + Duration::from_secs(self.lifetime.into())),
+        };
+
+        if routes.add(route).is_err() {
+            warn!(
+                "No room for the route to {} via {}: raise `XARXA_ROUTE_COUNT`",
+                cidr, router
+            );
+        } else if !known {
+            info!("Route to {} via {} for {}s", cidr, router, self.lifetime);
+        }
+    }
+}
+
+/// Keep the routes of the Route Information Options of the router advertisements that reach
+/// `iface`, for as long as the stack runs
+async fn run_route_info(iface: Iface<'_>) {
+    let Ok(socket) = RawSocket::new(iface.stack(), Some(IpVersion::V6), Some(IpProtocol::Icmpv6))
+    else {
+        warn!(
+            "No raw socket for the routes of router advertisements: raise `XARXA_RAW_SOCKET_COUNT`"
+        );
+        return;
+    };
+
+    loop {
+        // A bound socket does not fail
+        if let Ok(mut packet) = socket.recv().await {
+            process_router_advert(iface, &mut packet);
+        }
+    }
+}
+
+/// Apply the Route Information Options of `packet`, an IPv6 packet carrying ICMPv6, if it is a
+/// valid router advertisement
+fn process_router_advert(iface: Iface<'_>, packet: &mut [u8]) {
+    let Ok(mut ip) = Ipv6Packet::new_checked(packet) else {
+        return;
+    };
+
+    let (src, dst) = (ip.src_addr(), ip.dst_addr());
+
+    // Only valid from a link-local source, with the un-decremented hop limit
+    if ip.next_header() != IpProtocol::Icmpv6
+        || ip.hop_limit() != 255
+        || !src.is_unicast_link_local()
+    {
+        return;
+    }
+
+    let Ok(mut icmp) = Icmpv6Packet::new_checked(ip.payload_mut()) else {
+        return;
+    };
+
+    if icmp.msg_type() != Icmpv6Message::RouterAdvert
+        || icmp.msg_code() != 0
+        || !icmp.verify_checksum(&src, &dst)
+    {
+        return;
+    }
+
+    let Ok(options) = NdiscOptions::new_checked(icmp.payload_mut()) else {
+        return;
+    };
+
+    let now = Instant::now();
+
+    for option in options {
+        if option.option_type() == NdiscOptionType::from(NDISC_ROUTE_INFORMATION) {
+            if let Some(info) = RouteInfo::parse(option.data()) {
+                info.apply(iface, src, now);
+            }
+        }
+    }
 }
 
 /// An `embassy-net` driver over a driver of the `embassy-net-driver` 0.2 crate, for drivers which

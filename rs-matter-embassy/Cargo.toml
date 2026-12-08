@@ -336,7 +336,7 @@ embedded-storage = { version = "0.3", optional = true }
 esp-nvs = { version = "0.6", optional = true, default-features = false }
 sequential-storage = "8"
 
-embassy-net = { version = "0.9.1", optional = true, features = ["udp", "ipv4", "ipv6", "multicast", "dhcpv4", "slaac", "medium-ethernet"] }
+embassy-net = { version = "0.9.1", optional = true, features = ["udp", "ipv4", "ipv6", "multicast", "dhcpv4", "slaac", "raw-ip", "medium-ethernet"] }
 # For `EnetLegacyDriver`: drivers which do not implement the `xarxa-driver` trait of `embassy-net` yet
 embassy-net-driver = { version = "0.2", optional = true }
 

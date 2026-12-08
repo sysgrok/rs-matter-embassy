@@ -15,11 +15,16 @@ use rs_matter_embassy::enet::net::driver::{
     Capabilities, Driver, DriverBuf, HardwareAddress, LinkState, NotSupported, RxWanted,
 };
 use rs_matter_embassy::enet::net::iface::Iface;
+use rs_matter_embassy::enet::net::raw::RawSocket;
+use rs_matter_embassy::enet::net::route::RouteOrigin;
 #[cfg(feature = "_matter-tcp")]
 use rs_matter_embassy::enet::net::tcp::TcpSocket;
-use rs_matter_embassy::enet::net::{Runner, StaticPool};
+use rs_matter_embassy::enet::net::wire::{
+    Icmpv6Packet, IpAddr as EnetIpAddr, IpCidr, IpProtocol, IpVersion, Ipv6Cidr,
+};
+use rs_matter_embassy::enet::net::StaticPool;
 use rs_matter_embassy::enet::{
-    create_enet_stack, create_link_local_ipv6, EnetPool, EnetStack, EnetStackStorage,
+    create_enet_stack, create_link_local_ipv6, EnetPool, EnetRunner, EnetStack, EnetStackStorage,
 };
 #[cfg(feature = "_matter-tcp")]
 use rs_matter_embassy::enet::{EnetMatterTcpBuffers, EnetMatterTcpTransportBuffers};
@@ -34,7 +39,7 @@ use rs_matter_embassy::matter::utils::futures::select;
 use rs_matter_embassy::matter::utils::futures::{block_on, select3, Either3};
 #[cfg(feature = "_matter-tcp")]
 use rs_matter_embassy::matter::utils::init::InitMaybeUninit;
-use rs_matter_embassy::matter::utils::timers::{with_timeout, Duration};
+use rs_matter_embassy::matter::utils::timers::{with_timeout, Duration, Timer};
 use rs_matter_embassy::stack::net::{NetSocket, NetStack};
 #[cfg(feature = "_matter-tcp")]
 use rs_matter_embassy::stack::net::{NetTcp, NetTcpStack};
@@ -66,7 +71,7 @@ impl<'a> Node<'a> {
         }
     }
 
-    fn stack(&mut self, seed: u64) -> (Iface<'_>, Runner<'_>) {
+    fn stack(&mut self, seed: u64) -> (Iface<'_>, EnetRunner<'_>) {
         create_enet_stack(&mut self.link, &mut self.pool, &mut self.storage, seed).unwrap()
     }
 }
@@ -172,6 +177,102 @@ async fn exchange(a: &EnetStack<'_>, b: &EnetStack<'_>) -> Result<(), Error> {
     }
 
     Ok(())
+}
+
+/// A router advertisement with a Route Information Option installs a route to its prefix via the
+/// router, and one with a zero lifetime removes it.
+#[test]
+fn route_information_options_install_routes() {
+    let a_to_b = Mutex::new(Frames::default());
+    let b_to_a = Mutex::new(Frames::default());
+
+    let mut a_node = Node::new(A_MAC, &a_to_b, &b_to_a);
+    let mut b_node = Node::new(B_MAC, &b_to_a, &a_to_b);
+
+    let (a_iface, mut a_runner) = a_node.stack(1);
+    let (b_iface, mut b_runner) = b_node.stack(2);
+
+    let result = block_on(select3(
+        with_timeout(Duration::from_secs(10), advertise_route(a_iface, b_iface)),
+        a_runner.run(),
+        b_runner.run(),
+    ));
+
+    assert!(matches!(result, Either3::First(Ok(()))));
+}
+
+/// Advertise a route from `b` until `a` has it, then withdraw it until `a` has dropped it
+async fn advertise_route(a: Iface<'_>, b: Iface<'_>) {
+    let socket = RawSocket::new(b.stack(), Some(IpVersion::V6), Some(IpProtocol::Icmpv6)).unwrap();
+    let prefix = Ipv6Addr::new(0xfd82, 0x1918, 0x4b3c, 1, 0, 0, 0, 0);
+    let routes = || {
+        a.stack()
+            .routes()
+            .iter()
+            .filter(|route| route.cidr == IpCidr::V6(Ipv6Cidr::new(prefix, 64)))
+            .collect::<Vec<_>>()
+    };
+
+    while routes().is_empty() {
+        socket
+            .send_slice(&router_advert(&B_MAC, prefix, 1800))
+            .await
+            .unwrap();
+        Timer::after(Duration::from_millis(100)).await;
+    }
+
+    let installed = routes();
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0].via_router, EnetIpAddr::V6(link_local(&B_MAC)));
+    assert_eq!(installed[0].origin, RouteOrigin::Manual);
+    assert!(installed[0].expires_at.is_some());
+
+    // Advertised again: refreshed, not added twice
+    socket
+        .send_slice(&router_advert(&B_MAC, prefix, 1800))
+        .await
+        .unwrap();
+    Timer::after(Duration::from_millis(100)).await;
+    assert_eq!(routes().len(), 1);
+
+    while !routes().is_empty() {
+        socket
+            .send_slice(&router_advert(&B_MAC, prefix, 0))
+            .await
+            .unwrap();
+        Timer::after(Duration::from_millis(100)).await;
+    }
+}
+
+/// A router advertisement from the link-local address of `mac` to all nodes, which is not a
+/// default router, with one Route Information Option: `prefix`/64 for `lifetime` seconds
+fn router_advert(mac: &[u8; 6], prefix: Ipv6Addr, lifetime: u32) -> [u8; 72] {
+    const ALL_NODES: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
+
+    let src = link_local(mac);
+    let mut packet = [0; 72];
+
+    // IPv6 header: payload length, ICMPv6, hop limit 255
+    packet[0] = 0x60;
+    packet[4..6].copy_from_slice(&32u16.to_be_bytes());
+    packet[6] = 58;
+    packet[7] = 255;
+    packet[8..24].copy_from_slice(&src.octets());
+    packet[24..40].copy_from_slice(&ALL_NODES.octets());
+
+    // Router advertisement, all of its fields zero
+    packet[40] = 134;
+
+    // Route Information Option, 2 units long
+    packet[56] = 24;
+    packet[57] = 2;
+    packet[58] = 64;
+    packet[60..64].copy_from_slice(&lifetime.to_be_bytes());
+    packet[64..72].copy_from_slice(&prefix.octets()[..8]);
+
+    Icmpv6Packet::new_unchecked(&mut packet[40..]).fill_checksum(&src, &ALL_NODES);
+
+    packet
 }
 
 #[cfg(feature = "_matter-tcp")]

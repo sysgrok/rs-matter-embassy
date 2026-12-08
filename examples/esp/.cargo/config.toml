@@ -24,5 +24,8 @@ ESP_LOG="info"
 # and the IPv4 address
 XARXA_IFACE_ADDR_COUNT="5"
 XARXA_SLAAC_PREFIX_COUNT="3"
+# Room for the 16 routes from Route Information Options Matter asks for, besides three default
+# routes
+XARXA_ROUTE_COUNT="19"
 # Uncomment and change this if you change the partition table offset (relevant for the light_wifi_persistent example)
 #ESP_BOOTLOADER_ESP_IDF_CONFIG_PARTITION_TABLE_OFFSET="0x8000"
