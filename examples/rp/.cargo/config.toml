@@ -18,3 +18,7 @@ build-std = ["core", "alloc"]
 
 [env]
 DEFMT_LOG="info"
+# Room for the three routable IPv6 addresses (SLAAC) Matter asks for, besides the link-local
+# and the IPv4 address
+XARXA_IFACE_ADDR_COUNT="5"
+XARXA_SLAAC_PREFIX_COUNT="3"

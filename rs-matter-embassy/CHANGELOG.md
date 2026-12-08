@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [?.??.?] - ????-??-??
+* New: over `embassy-net`, the node also gets routable IPv6 addresses (ULA / GUA) with SLAAC, besides the link-local one, so that controllers in other subnets can reach it; room for the three Matter asks for needs `XARXA_IFACE_ADDR_COUNT=5` and `XARXA_SLAAC_PREFIX_COUNT=3` (see `create_enet_stack`)
 * Breaking: Matter runs over TCP with one of the new `large-buffers-*` features, which enable those of `rs-matter` and `tcp`; with `tcp` alone, the application has TCP sockets over `embassy-net`, and Matter stays on UDP
 * New: the build fails when `embassy-net` has room for fewer sockets than the Matter stack opens (`XARXA_UDP_SOCKET_COUNT`, `XARXA_TCP_SOCKET_COUNT`; see `EnetStack`)
 * New: on esp-hal `main`, an ESP image can have both the Wi-Fi and the Thread radio (esp-rs/esp-hal#6990), and `EmbassyAnyNetwork` runs one of them

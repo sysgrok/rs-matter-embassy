@@ -20,5 +20,9 @@ build-std = ["core", "alloc", "panic_abort"]
 [env]
 DEFMT_LOG="info"
 ESP_LOG="info"
+# Room for the three routable IPv6 addresses (SLAAC) Matter asks for, besides the link-local
+# and the IPv4 address
+XARXA_IFACE_ADDR_COUNT="5"
+XARXA_SLAAC_PREFIX_COUNT="3"
 # Uncomment and change this if you change the partition table offset (relevant for the light_wifi_persistent example)
 #ESP_BOOTLOADER_ESP_IDF_CONFIG_PARTITION_TABLE_OFFSET="0x8000"

@@ -133,8 +133,15 @@ const TIMEOUT_PERIOD_SECS: u8 = 5;
 /// interface:
 /// - IPv6 with the link-local address derived from the MAC address, which `embassy-net`
 ///   assigns by itself
+/// - IPv6 with SLAAC, for routable (ULA / GUA) addresses from the prefixes that routers
+///   advertise, so that controllers in other subnets can reach the node too
 /// - IPv4 with DHCPv4; strictly speaking this is not necessary for the Matter stack, but it is
 ///   useful in that the `rs-matter` mDNS responder would also answer IPv4 queries
+///
+/// Matter asks for room for at least three routable IPv6 addresses. With the defaults of
+/// `embassy-net`, the interface has room for two, besides the link-local and the IPv4 address.
+/// Three need `XARXA_IFACE_ADDR_COUNT=5` and `XARXA_SLAAC_PREFIX_COUNT=3`, in the environment or
+/// in the `[env]` section of `.cargo/config.toml` (see `embassy_net::config`).
 ///
 /// Returns the interface, and the runner of the stack.
 pub fn create_enet_stack<'d, P>(
@@ -151,6 +158,9 @@ where
     let iface = stack.add_iface_borrowed(driver).map_err(to_net_error)?;
     iface
         .set_dhcpv4(Some(Default::default()))
+        .map_err(to_net_error)?;
+    iface
+        .set_slaac(Some(Default::default()))
         .map_err(to_net_error)?;
 
     Ok((iface, runner))

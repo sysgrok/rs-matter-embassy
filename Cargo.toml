@@ -22,17 +22,19 @@ openthread-driver = { git = "https://github.com/esp-rs/openthread" }
 openthread-driver-esp = { git = "https://github.com/esp-rs/openthread" }
 openthread-driver-nrf = { git = "https://github.com/esp-rs/openthread" }
 
-esp-hal = { git = "https://github.com/esp-rs/esp-hal" }
-esp-alloc = { git = "https://github.com/esp-rs/esp-hal" }
-esp-radio = { git = "https://github.com/esp-rs/esp-hal" }
-esp-radio-rtos-driver = { git = "https://github.com/esp-rs/esp-hal" }
-esp-metadata-generated = { git = "https://github.com/esp-rs/esp-hal" }
-esp-phy = { git = "https://github.com/esp-rs/esp-hal" }
-esp-sync = { git = "https://github.com/esp-rs/esp-hal" }
-esp-rom-sys = { git = "https://github.com/esp-rs/esp-hal" }
-esp-hal-procmacros = { git = "https://github.com/esp-rs/esp-hal" }
-esp-riscv-rt = { git = "https://github.com/esp-rs/esp-hal" }
-xtensa-lx-rt = { git = "https://github.com/esp-rs/esp-hal" }
+# TEMPORARY: esp-hal `main` from before its 1.3 release (esp-rs/esp-hal#7043), until esp-radio
+# and openthread are released for esp-hal 1.3
+esp-hal = { git = "https://github.com/esp-rs/esp-hal", rev = "b3d7b52f2cd0734062506de1dde8cbffdff5ab2b" }
+esp-alloc = { git = "https://github.com/esp-rs/esp-hal", rev = "b3d7b52f2cd0734062506de1dde8cbffdff5ab2b" }
+esp-radio = { git = "https://github.com/esp-rs/esp-hal", rev = "b3d7b52f2cd0734062506de1dde8cbffdff5ab2b" }
+esp-radio-rtos-driver = { git = "https://github.com/esp-rs/esp-hal", rev = "b3d7b52f2cd0734062506de1dde8cbffdff5ab2b" }
+esp-metadata-generated = { git = "https://github.com/esp-rs/esp-hal", rev = "b3d7b52f2cd0734062506de1dde8cbffdff5ab2b" }
+esp-phy = { git = "https://github.com/esp-rs/esp-hal", rev = "b3d7b52f2cd0734062506de1dde8cbffdff5ab2b" }
+esp-sync = { git = "https://github.com/esp-rs/esp-hal", rev = "b3d7b52f2cd0734062506de1dde8cbffdff5ab2b" }
+esp-rom-sys = { git = "https://github.com/esp-rs/esp-hal", rev = "b3d7b52f2cd0734062506de1dde8cbffdff5ab2b" }
+esp-hal-procmacros = { git = "https://github.com/esp-rs/esp-hal", rev = "b3d7b52f2cd0734062506de1dde8cbffdff5ab2b" }
+esp-riscv-rt = { git = "https://github.com/esp-rs/esp-hal", rev = "b3d7b52f2cd0734062506de1dde8cbffdff5ab2b" }
+xtensa-lx-rt = { git = "https://github.com/esp-rs/esp-hal", rev = "b3d7b52f2cd0734062506de1dde8cbffdff5ab2b" }
 
 # embassy-net on `main` runs on `xarxa`. Everything that hands it a driver has to come from
 # `main` as well, and so do the embassy crates they share types with, or that may be linked only
