@@ -8,9 +8,9 @@ use embassy_net::driver::{Capabilities, Driver, DriverBuf, HardwareAddress, Link
 use embassy_net::iface::Iface;
 use embassy_net::Pool;
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use crate::enet::slots::EnetTcpSlots;
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use crate::enet::EnetMatterTcpTransportBuffers;
 use crate::enet::{create_enet_stack, EnetNetif, EnetPool, EnetStack, EnetStackStorage};
 use crate::enet::{EnetMatterTcpBuffers, EnetMatterTcpBuffersAccess};
@@ -20,7 +20,7 @@ use crate::matter::dm::clusters::gen_diag::InterfaceTypeEnum;
 use crate::matter::dm::networks::eth::EthNetwork;
 use crate::matter::error::Error;
 use crate::matter::transport::network::mdns::builtin::BuiltinMdns;
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use crate::matter::transport::network::tcp::TcpConfig;
 use crate::matter::utils::futures::{select, Coalesce};
 use crate::matter::utils::init::{init, Init};
@@ -60,7 +60,7 @@ pub struct EmbassyEthernet<'a, D, R, P: 'static> {
     device: D,
     pool: EnetPool<P>,
     rand: R,
-    #[cfg(feature = "tcp")]
+    #[cfg(feature = "_matter-tcp")]
     tcp_config: &'a TcpConfig,
     context: EnetContextRef<'a>,
 }
@@ -69,7 +69,7 @@ impl<'a, D, R, P> EmbassyEthernet<'a, D, R, P>
 where
     P: Pool,
 {
-    #[cfg(feature = "tcp")]
+    #[cfg(feature = "_matter-tcp")]
     const DEFAULT_TCP_CONFIG: TcpConfig = TcpConfig::new();
 
     /// Create a new instance of the `EmbassyEthernet` type.
@@ -107,14 +107,14 @@ where
             device,
             pool: EnetPool::new(pool),
             rand,
-            #[cfg(feature = "tcp")]
+            #[cfg(feature = "_matter-tcp")]
             tcp_config: &Self::DEFAULT_TCP_CONFIG,
             context: context.parts(),
         }
     }
 
     /// Configure the Matter-over-TCP timeouts and keep-alive settings for this interface.
-    #[cfg(feature = "tcp")]
+    #[cfg(feature = "_matter-tcp")]
     pub const fn with_tcp_config(mut self, tcp_config: &'a TcpConfig) -> Self {
         self.tcp_config = tcp_config;
         self
@@ -150,14 +150,14 @@ where
         )?;
         let _iface_guard = scopeguard::guard(iface, remove_iface);
 
-        #[cfg(feature = "tcp")]
+        #[cfg(feature = "_matter-tcp")]
         let net_stack = EnetStack::new_with_tcp_slots(
             iface,
             self.context.tcp_buffers,
             self.context.matter_tcp_buffers,
             self.tcp_config,
         );
-        #[cfg(not(feature = "tcp"))]
+        #[cfg(not(feature = "_matter-tcp"))]
         let net_stack = EnetStack::new(iface);
         let netif = EnetNetif::new(iface, InterfaceTypeEnum::Ethernet);
         let eth_diag = EnetEthDiag::new(iface, &counters);
@@ -180,13 +180,13 @@ pub(crate) fn remove_iface(iface: Iface<'_>) {
     iface.stack().remove_iface(iface.handle());
 }
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 pub(crate) struct EnetTcpContext<B> {
     pub(crate) tcp_buffers: B,
     pub(crate) matter_tcp_buffers: EnetMatterTcpTransportBuffers,
 }
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 impl<B> EnetTcpContext<B>
 where
     B: EnetMatterTcpBuffersAccess,
@@ -206,12 +206,12 @@ where
     }
 }
 
-#[cfg(not(feature = "tcp"))]
+#[cfg(not(feature = "_matter-tcp"))]
 pub(crate) struct EnetTcpContext<B> {
     _buffers: PhantomData<fn() -> B>,
 }
 
-#[cfg(not(feature = "tcp"))]
+#[cfg(not(feature = "_matter-tcp"))]
 impl<B> EnetTcpContext<B> {
     const fn new() -> Self {
         Self {
@@ -228,6 +228,9 @@ impl<B> EnetTcpContext<B> {
 
 /// A context (storage) for the network layer of the Matter stack, with the Matter-over-TCP
 /// buffers `B`.
+///
+/// See [`EnetStack`] for the sockets the Matter stack opens on `embassy-net`, and how to make
+/// room for more.
 pub struct EmbassyNetContext<B = EnetMatterTcpBuffers> {
     pub(crate) tcp: EnetTcpContext<B>,
     pub(crate) storage: IfMutex<EnetStackStorage>,
@@ -252,9 +255,9 @@ where
         EnetContextRef {
             storage: &self.storage,
             mdns: &self.mdns,
-            #[cfg(feature = "tcp")]
+            #[cfg(feature = "_matter-tcp")]
             tcp_buffers: &self.tcp.tcp_buffers,
-            #[cfg(feature = "tcp")]
+            #[cfg(feature = "_matter-tcp")]
             matter_tcp_buffers: &self.tcp.matter_tcp_buffers,
         }
     }
@@ -296,9 +299,9 @@ where
 pub(crate) struct EnetContextRef<'a> {
     pub(crate) storage: &'a IfMutex<EnetStackStorage>,
     pub(crate) mdns: &'a IfMutex<BuiltinMdns>,
-    #[cfg(feature = "tcp")]
+    #[cfg(feature = "_matter-tcp")]
     pub(crate) tcp_buffers: &'a dyn EnetTcpSlots,
-    #[cfg(feature = "tcp")]
+    #[cfg(feature = "_matter-tcp")]
     pub(crate) matter_tcp_buffers: &'a EnetMatterTcpTransportBuffers,
 }
 

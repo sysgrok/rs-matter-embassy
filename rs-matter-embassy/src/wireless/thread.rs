@@ -12,10 +12,14 @@ use crate::ble::{BtpGattContext, Controller};
 use crate::matter::crypto::{CryptoRng, Rng};
 use crate::matter::dm::networks::wireless::ThreadNetworks;
 use crate::matter::error::Error;
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+use crate::matter::transport::network::tcp::TcpConfig;
 use crate::matter::utils::futures::{select4, Coalesce};
 use crate::matter::utils::init::{init, Init};
 use crate::matter::utils::sync::IfMutex;
 use crate::ot::parts::OtMatterParts;
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+use crate::ot::OtMatterTcpTransportBuffers;
 use crate::ot::{radio_to_matter_err, to_matter_err, OtNetCtl, OtNetStack, OtPersist};
 use crate::ot::{OtMatterResources, OtMatterResourcesAccess, OtMdns, OtNetif};
 use crate::stack::ble::GattPeripheral;
@@ -201,6 +205,10 @@ impl<'a, T, K, R> EmbassyThread<'a, T, K, R> {
     ///
     /// A task that runs while the Thread network is up, such as a `UserTask`, opens them on
     /// the `OpenThread` instance, which it gets as the native stack `OtStackId` names.
+    ///
+    /// With a `large-buffers-*` feature, Matter runs over TCP too, and takes one listener and two
+    /// sockets of `resources`: its connection, and the one an accept holds while it waits for
+    /// the next connection.
     #[cfg(feature = "openthread-tcp")]
     #[must_use]
     pub fn with_tcp<
@@ -212,7 +220,23 @@ impl<'a, T, K, R> EmbassyThread<'a, T, K, R> {
         mut self,
         resources: &'a mut OtTcpResources<SOCKETS, LISTENERS, RX, TX>,
     ) -> Self {
+        #[cfg(feature = "_matter-tcp")]
+        const {
+            core::assert!(
+                SOCKETS >= 2 && LISTENERS >= 1,
+                "Matter over TCP takes one listener and two sockets of the TCP resources"
+            )
+        }
+
         self.runner.tcp = Some(resources);
+        self
+    }
+
+    /// Configure the Matter-over-TCP timeouts.
+    #[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+    #[must_use]
+    pub const fn with_tcp_config(mut self, tcp_config: &'a TcpConfig) -> Self {
+        self.runner.tcp_config = tcp_config;
         self
     }
 }
@@ -220,6 +244,7 @@ impl<'a, T, K, R> EmbassyThread<'a, T, K, R> {
 /// A network context for the `EmbassyThread` type, with the `openthread` resources `R`.
 pub struct OtNetContext<R = OtMatterResources> {
     resources: IfMutex<R>,
+    tcp: OtTcpContext,
 }
 
 impl<R> OtNetContext<R>
@@ -230,6 +255,7 @@ where
     pub const fn new() -> Self {
         Self {
             resources: IfMutex::new(R::INIT),
+            tcp: OtTcpContext::new(),
         }
     }
 
@@ -237,6 +263,7 @@ where
     pub fn init() -> impl Init<Self> {
         init!(Self {
             resources <- IfMutex::init(R::init()),
+            tcp <- OtTcpContext::init(),
         })
     }
 }
@@ -276,9 +303,16 @@ pub struct OtThreadRunner<'a, K, R> {
     icd: Option<&'a Icd>,
     #[cfg(feature = "openthread-tcp")]
     tcp: Option<&'a mut dyn OtTcp>,
+    #[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+    matter_tcp_buffers: &'a OtMatterTcpTransportBuffers,
+    #[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+    tcp_config: &'a TcpConfig,
 }
 
 impl<'a, K, R> OtThreadRunner<'a, K, R> {
+    #[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+    const DEFAULT_TCP_CONFIG: TcpConfig = TcpConfig::new();
+
     /// Create a new instance of the `OtThreadRunner` type.
     pub const fn new<M>(
         rand: R,
@@ -301,6 +335,10 @@ impl<'a, K, R> OtThreadRunner<'a, K, R> {
             icd: None,
             #[cfg(feature = "openthread-tcp")]
             tcp: None,
+            #[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+            matter_tcp_buffers: &context.tcp.matter_tcp_buffers,
+            #[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+            tcp_config: &Self::DEFAULT_TCP_CONFIG,
         }
     }
 
@@ -347,6 +385,10 @@ where
 
         let radio_caps = radio.init().await.map_err(radio_to_matter_err)?;
 
+        // Matter runs over TCP when OpenThread has TCP resources
+        #[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+        let matter_tcp = self.tcp.is_some();
+
         let options = parts.options;
         #[cfg(feature = "openthread-tcp")]
         let options = match self.tcp.as_deref_mut() {
@@ -365,6 +407,13 @@ where
         .map_err(to_matter_err)?;
 
         let net_ctl = OtNetCtl::new(ot.clone(), parts.scan_results);
+        #[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+        let net_stack = if matter_tcp {
+            OtNetStack::new_with_tcp(ot.clone(), self.matter_tcp_buffers, self.tcp_config)
+        } else {
+            OtNetStack::new(ot.clone())
+        };
+        #[cfg(not(all(feature = "_matter-tcp", feature = "openthread-tcp")))]
         let net_stack = OtNetStack::new(ot.clone());
         let netif = OtNetif::new(ot.clone());
         let mut mdns = OtMdns::new(ot.clone(), parts.mdns_buf);
@@ -418,6 +467,10 @@ where
 
         let radio_caps = radio.init().await.map_err(radio_to_matter_err)?;
 
+        // Matter runs over TCP when OpenThread has TCP resources
+        #[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+        let matter_tcp = self.tcp.is_some();
+
         let options = parts.options;
         #[cfg(feature = "openthread-tcp")]
         let options = match self.tcp.as_deref_mut() {
@@ -436,6 +489,13 @@ where
         .map_err(to_matter_err)?;
 
         let net_ctl = OtNetCtl::new(ot.clone(), parts.scan_results);
+        #[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+        let net_stack = if matter_tcp {
+            OtNetStack::new_with_tcp(ot.clone(), self.matter_tcp_buffers, self.tcp_config)
+        } else {
+            OtNetStack::new(ot.clone())
+        };
+        #[cfg(not(all(feature = "_matter-tcp", feature = "openthread-tcp")))]
         let net_stack = OtNetStack::new(ot.clone());
         let netif = OtNetif::new(ot.clone());
         let mut mdns = OtMdns::new(ot.clone(), parts.mdns_buf);
@@ -480,6 +540,42 @@ impl<const SOCKETS: usize, const LISTENERS: usize, const RX: usize, const TX: us
 {
     fn add<'r>(&'r mut self, options: OtOptions<'r>) -> OtOptions<'r> {
         options.tcp(self)
+    }
+}
+
+/// The context of Matter over TCP, which holds its frame buffers.
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+struct OtTcpContext {
+    matter_tcp_buffers: OtMatterTcpTransportBuffers,
+}
+
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+impl OtTcpContext {
+    const fn new() -> Self {
+        Self {
+            matter_tcp_buffers: OtMatterTcpTransportBuffers::new(),
+        }
+    }
+
+    fn init() -> impl Init<Self> {
+        init!(Self {
+            matter_tcp_buffers <- OtMatterTcpTransportBuffers::init(),
+        })
+    }
+}
+
+/// The context of Matter over TCP, which holds its frame buffers.
+#[cfg(not(all(feature = "_matter-tcp", feature = "openthread-tcp")))]
+struct OtTcpContext {}
+
+#[cfg(not(all(feature = "_matter-tcp", feature = "openthread-tcp")))]
+impl OtTcpContext {
+    const fn new() -> Self {
+        Self {}
+    }
+
+    fn init() -> impl Init<Self> {
+        init!(Self {})
     }
 }
 

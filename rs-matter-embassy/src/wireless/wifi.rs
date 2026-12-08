@@ -15,7 +15,7 @@ use crate::matter::dm::clusters::wifi_diag::{WifiDiag, WirelessDiag};
 use crate::matter::dm::networks::wireless::WifiNetworks;
 use crate::matter::dm::networks::NetChangeNotif;
 use crate::matter::error::Error;
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use crate::matter::transport::network::tcp::TcpConfig;
 use crate::matter::utils::futures::{select, Coalesce};
 use crate::stack::ble::GattPeripheral;
@@ -194,7 +194,7 @@ where
     }
 
     /// Configure the Matter-over-TCP timeouts and keep-alive settings for this interface.
-    #[cfg(feature = "tcp")]
+    #[cfg(feature = "_matter-tcp")]
     pub const fn with_tcp_config(mut self, tcp_config: &'a TcpConfig) -> Self {
         self.runner.tcp_config = tcp_config;
         self
@@ -209,7 +209,7 @@ pub struct EnetWifiRunner<'a, R, P: 'static> {
     pool: EnetPool<P>,
     rand: R,
     use_ble_random_addr: bool,
-    #[cfg(feature = "tcp")]
+    #[cfg(feature = "_matter-tcp")]
     tcp_config: &'a TcpConfig,
     context: EnetContextRef<'a>,
     ble_context: &'a BtpGattContext,
@@ -219,7 +219,7 @@ impl<'a, R, P> EnetWifiRunner<'a, R, P>
 where
     P: Pool,
 {
-    #[cfg(feature = "tcp")]
+    #[cfg(feature = "_matter-tcp")]
     const DEFAULT_TCP_CONFIG: TcpConfig = TcpConfig::new();
 
     /// Create a new instance of the `EnetWifiRunner` type.
@@ -237,7 +237,7 @@ where
             pool: EnetPool::new(pool),
             rand,
             use_ble_random_addr,
-            #[cfg(feature = "tcp")]
+            #[cfg(feature = "_matter-tcp")]
             tcp_config: &Self::DEFAULT_TCP_CONFIG,
             context: context.parts(),
             ble_context,
@@ -245,7 +245,7 @@ where
     }
 
     /// Configure the Matter-over-TCP timeouts and keep-alive settings for this interface.
-    #[cfg(feature = "tcp")]
+    #[cfg(feature = "_matter-tcp")]
     pub const fn with_tcp_config(mut self, tcp_config: &'a TcpConfig) -> Self {
         self.tcp_config = tcp_config;
         self
@@ -296,14 +296,14 @@ where
         )?;
         let _iface_guard = scopeguard::guard(iface, remove_iface);
 
-        #[cfg(feature = "tcp")]
+        #[cfg(feature = "_matter-tcp")]
         let net_stack = EnetStack::new_with_tcp_slots(
             iface,
             self.context.tcp_buffers,
             self.context.matter_tcp_buffers,
             self.tcp_config,
         );
-        #[cfg(not(feature = "tcp"))]
+        #[cfg(not(feature = "_matter-tcp"))]
         let net_stack = EnetStack::new(iface);
         let netif = EnetNetif::new(iface, InterfaceTypeEnum::WiFi);
 
@@ -348,14 +348,14 @@ where
         )?;
         let _iface_guard = scopeguard::guard(iface, remove_iface);
 
-        #[cfg(feature = "tcp")]
+        #[cfg(feature = "_matter-tcp")]
         let net_stack = EnetStack::new_with_tcp_slots(
             iface,
             self.context.tcp_buffers,
             self.context.matter_tcp_buffers,
             self.tcp_config,
         );
-        #[cfg(not(feature = "tcp"))]
+        #[cfg(not(feature = "_matter-tcp"))]
         let net_stack = EnetStack::new(iface);
         let netif = EnetNetif::new(iface, InterfaceTypeEnum::WiFi);
 

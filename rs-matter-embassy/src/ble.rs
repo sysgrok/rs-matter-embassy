@@ -32,7 +32,7 @@ pub use nimble::*;
 
 /// A newtype allowing to use a bt_hci `&Controller` as a `Controller`
 /// A workaround for:
-/// https://github.com/embassy-rs/bt-hci/issues/32
+/// <https://github.com/embassy-rs/bt-hci/issues/32>
 pub struct ControllerRef<'a, C>(&'a C);
 
 impl<'a, C> ControllerRef<'a, C> {

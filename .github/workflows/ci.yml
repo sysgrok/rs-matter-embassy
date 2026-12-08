@@ -93,19 +93,28 @@ jobs:
         if: matrix.backend == 'nimble'
         run: cargo clippy --no-default-features --features rustcrypto,nimble-central,log --no-deps -- -Dwarnings
 
-      # Matter over TCP is backend-independent as well, so it is linted on the `trouble` leg only.
+      # TCP is backend-independent as well, so it is linted on the `trouble` leg only.
+      # `tcp` and `openthread-tcp` alone give the application TCP sockets, while Matter stays on UDP.
       - name: Build | Clippy - tcp
         if: matrix.backend == 'trouble'
         run: cargo clippy --features log,embassy-net,tcp --no-deps -- -Dwarnings
 
-      - name: Build | Clippy - tcp, defmt
-        if: matrix.backend == 'trouble'
-        run: export DEFMT_LOG=trace; cargo clippy --features defmt,embassy-net,tcp --no-deps -- -Dwarnings
-
-      # The application's TCP sockets over OpenThread, backend-independent as well.
       - name: Build | Clippy - openthread-tcp
         if: matrix.backend == 'trouble'
         run: cargo clippy --features log,openthread,openthread-tcp --no-deps -- -Dwarnings
+
+      # Matter over TCP comes with a `large-buffers-*` feature; the smallest one does.
+      - name: Build | Clippy - large-buffers
+        if: matrix.backend == 'trouble'
+        run: cargo clippy --features log,embassy-net,large-buffers-4096 --no-deps -- -Dwarnings
+
+      - name: Build | Clippy - large-buffers, defmt
+        if: matrix.backend == 'trouble'
+        run: export DEFMT_LOG=trace; cargo clippy --features defmt,embassy-net,large-buffers-4096 --no-deps -- -Dwarnings
+
+      - name: Build | Clippy - large-buffers, openthread-tcp
+        if: matrix.backend == 'trouble'
+        run: cargo clippy --features log,openthread,openthread-tcp,large-buffers-4096 --no-deps -- -Dwarnings
 
       # The ESP code with `defmt`, for the ESP32-C6, with Thread and Wi-Fi. The ESP examples
       # use `log` and do not lint this crate, so nothing else covers it. Backend-independent.
@@ -117,27 +126,33 @@ jobs:
         if: matrix.backend == 'trouble'
         run: export DEFMT_LOG=trace; cargo clippy --target riscv32imac-unknown-none-elf --features defmt,esp-thread,embassy-net,esp-hal/esp32c6,esp-hal/defmt,esp-radio/esp32c6,esp-radio/defmt,esp-radio/unstable,openthread-driver-esp/esp32c6 --no-deps -- -Dwarnings
 
+      # The docs, as docs.rs builds them: the target and the features are those of
+      # `[package.metadata.docs.rs]` in `rs-matter-embassy/Cargo.toml`.
+      - name: Build | Docs
+        if: matrix.backend == 'trouble'
+        run: export RUSTDOCFLAGS=-Dwarnings; cargo doc --no-deps --target riscv32imac-unknown-none-elf --features log,embassy-net,esp-thread,esp-nvs,openthread-tcp,large-buffers-4096,executor-trace,esp-hal/esp32c6,esp-radio/esp32c6,esp-radio/unstable,openthread-driver-esp/esp32c6
+
       - name: Build | Compile
         run: cargo build ${{ matrix.build }}
 
       # The tests are backend-independent; they run on the default (`trouble`) leg.
-      # `embassy-net` turns on the tests of its UDP sockets; `tcp` adds the TCP ones; `esp-nvs`
-      # those of `EspNvsKvBlobStore`.
+      # `embassy-net` turns on the tests of its UDP sockets; `large-buffers-*` adds the TCP ones;
+      # `esp-nvs` those of `EspNvsKvBlobStore`.
       - name: Build | Clippy - tests
         if: matrix.backend == 'trouble'
         run: cargo clippy --tests --features embassy-net,esp-nvs --no-deps -- -Dwarnings
 
-      - name: Build | Clippy - tests (tcp)
+      - name: Build | Clippy - tests (large-buffers)
         if: matrix.backend == 'trouble'
-        run: cargo clippy --tests --features embassy-net,tcp --no-deps -- -Dwarnings
+        run: cargo clippy --tests --features embassy-net,large-buffers-4096 --no-deps -- -Dwarnings
 
       - name: Test
         if: matrix.backend == 'trouble'
         run: cargo test --features embassy-net,esp-nvs
 
-      - name: Test (tcp)
+      - name: Test (large-buffers)
         if: matrix.backend == 'trouble'
-        run: cargo test --features embassy-net,tcp
+        run: cargo test --features embassy-net,large-buffers-4096
 
   # One job per (example set x BLE host backend). Previously all of this ran
   # sequentially in a single job; the split is what keeps the wall clock flat

@@ -22,20 +22,24 @@ use crate::matter::utils::sync::blocking::Mutex;
 use crate::matter::utils::sync::IfMutex;
 use crate::matter::utils::timers::{Duration, Timer};
 
-const DEFAULT_SCAN_TYPE: ScanTypeConfig = ScanTypeConfig::Active {
+/// How Matter network discovery scans each channel when [`WifiConfig::scan`] is `None`: an
+/// active scan of up to 120 ms, as ESP-IDF does.
+pub const ESP_WIFI_SCAN_TYPE_DEFAULT: ScanTypeConfig = ScanTypeConfig::Active {
     min: esp_hal::time::Duration::from_millis(0),
     max: esp_hal::time::Duration::from_millis(120),
 };
 
 /// Configuration for ESP Wi-Fi scanning, 802.11 protocols, and station association.
 ///
-/// `WifiConfig::default()` uses ESP-IDF's 120 ms active scan dwell (`min: 0ms, max: 120ms`)
-/// when `scan` is `None`, and leaves protocol and station association overrides unset.
+/// `WifiConfig::default()` scans as [`ESP_WIFI_SCAN_TYPE_DEFAULT`] when `scan` is `None`, and
+/// leaves protocol and station association overrides unset.
 #[derive(Clone, Copy, Default)]
 pub struct WifiConfig {
     /// Optional driver configuration for Matter network discovery scans.
     ///
-    /// When `None`, active scans use `min: 0ms, max: 120ms` per channel.
+    /// When `None`, each channel is scanned as [`ESP_WIFI_SCAN_TYPE_DEFAULT`]. To change other
+    /// settings and keep that, start from
+    /// `ScanConfig::default().with_scan_type(ESP_WIFI_SCAN_TYPE_DEFAULT)`.
     pub scan: Option<ScanConfig>,
     /// Optional 802.11 protocols used for station scanning and association.
     pub protocols: Option<Protocols>,
@@ -160,7 +164,7 @@ impl NetCtl for EspWifiController<'_> {
         let mut scan_config = self
             .config
             .scan
-            .unwrap_or_else(|| ScanConfig::default().with_scan_type(DEFAULT_SCAN_TYPE));
+            .unwrap_or_else(|| ScanConfig::default().with_scan_type(ESP_WIFI_SCAN_TYPE_DEFAULT));
         if let Some(network) = network.filter(|n| !n.is_empty()) {
             scan_config = scan_config.with_ssid(Ssid::try_from(network).map_err(to_ctl_err)?);
         }

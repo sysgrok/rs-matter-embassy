@@ -3,7 +3,7 @@
 #![cfg(feature = "embassy-net")]
 #![allow(clippy::large_unopt_stack_frames)]
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use core::mem::MaybeUninit;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use core::task::Waker;
@@ -15,28 +15,28 @@ use rs_matter_embassy::enet::net::driver::{
     Capabilities, Driver, DriverBuf, HardwareAddress, LinkState, NotSupported, RxWanted,
 };
 use rs_matter_embassy::enet::net::iface::Iface;
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use rs_matter_embassy::enet::net::tcp::TcpSocket;
 use rs_matter_embassy::enet::net::{Runner, StaticPool};
 use rs_matter_embassy::enet::{
     create_enet_stack, create_link_local_ipv6, EnetPool, EnetStack, EnetStackStorage,
 };
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use rs_matter_embassy::enet::{EnetMatterTcpBuffers, EnetMatterTcpTransportBuffers};
 use rs_matter_embassy::matter::error::Error;
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use rs_matter_embassy::matter::error::ErrorCode;
 use rs_matter_embassy::matter::transport::network::{
     Address, NetworkMulticast, NetworkReceive, NetworkSend,
 };
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use rs_matter_embassy::matter::utils::futures::select;
 use rs_matter_embassy::matter::utils::futures::{block_on, select3, Either3};
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use rs_matter_embassy::matter::utils::init::InitMaybeUninit;
 use rs_matter_embassy::matter::utils::timers::{with_timeout, Duration};
 use rs_matter_embassy::stack::net::{NetSocket, NetStack};
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use rs_matter_embassy::stack::net::{NetTcp, NetTcpStack};
 
 const A_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x01];
@@ -174,7 +174,7 @@ async fn exchange(a: &EnetStack<'_>, b: &EnetStack<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 #[test]
 fn tcp_sockets_exchange_framed_messages() {
     let a_to_b = Mutex::new(Frames::default());
@@ -204,7 +204,7 @@ fn tcp_sockets_exchange_framed_messages() {
     assert!(matches!(result, Either3::First(Ok(Ok(())))));
 }
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 #[test]
 fn tcp_socket_keep_alive_configures_timeout() {
     use core::net::{Ipv6Addr, SocketAddr};
@@ -268,7 +268,7 @@ fn tcp_socket_keep_alive_configures_timeout() {
     assert!(matches!(result, Either3::First(Ok(Ok(())))));
 }
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 #[test]
 fn tcp_socket_abort_resets_unresponsive_peer() {
     use core::net::{Ipv6Addr, SocketAddr};
@@ -340,7 +340,7 @@ fn tcp_socket_abort_resets_unresponsive_peer() {
     assert!(a_to_b.lock().unwrap().frames.iter().any(|f| is_tcp_rst(f)));
 }
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 async fn exchange_tcp(
     a: &EnetStack<'_>,
     b_stack: rs_matter_embassy::enet::net::Stack<'_>,
@@ -429,7 +429,7 @@ fn link_local(mac: &[u8; 6]) -> Ipv6Addr {
 }
 
 /// Whether `frame` carries a TCP segment over IPv6 with the RST flag set
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 fn is_tcp_rst(frame: &[u8]) -> bool {
     const TCP_HDR: usize = 14 + 40;
 

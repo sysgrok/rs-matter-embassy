@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [?.??.?] - ????-??-??
+* Breaking: Matter runs over TCP with one of the new `large-buffers-*` features, which enable those of `rs-matter` and `tcp`; with `tcp` alone, the application has TCP sockets over `embassy-net`, and Matter stays on UDP
+* New: the build fails when `embassy-net` has room for fewer sockets than the Matter stack opens (`XARXA_UDP_SOCKET_COUNT`, `XARXA_TCP_SOCKET_COUNT`; see `EnetStack`)
 * New: on esp-hal `main`, an ESP image can have both the Wi-Fi and the Thread radio (esp-rs/esp-hal#6990), and `EmbassyAnyNetwork` runs one of them
 * Fix: the ESP and RP Wi-Fi drivers name their network controller by reference, as they hand it to the stack, so the data model handler is compiled once rather than twice
 * New: `EspWifiRadio::with_controller_config`, for the configuration of the `esp-radio` Wi-Fi controller, such as fewer static RX buffers
@@ -16,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   * Breaking: `ENET_MATTER_TCP_RX_BUF_SIZE` and `ENET_MATTER_TCP_TX_BUF_SIZE` are now `ENET_MATTER_TCP_RX_BUF_SIZE_DEFAULT` and `ENET_MATTER_TCP_TX_BUF_SIZE_DEFAULT`
 * New: `OtStackId` and `EnetStackId`, which name the native stacks of `OtNetStack` and `EnetStack`: a task run with `NetStack::run_native`, such as a `UserTask`, gets the `OpenThread` instance or the `embassy-net` interface, e.g. for TCP sockets of its own
 * New: TCP sockets over OpenThread for the application, behind the `openthread-tcp` feature (`EmbassyThread::with_tcp`)
+  * With a `large-buffers-*` feature too, Matter runs over TCP on them (`T=4`), with one listener and two sockets of them (`EmbassyThread::with_tcp_config`, `OtNetStack::new_with_tcp`)
   * Breaking: on the `openthread` with TCP support (esp-rs/openthread#133, from its `main` until its release), which creates OpenThread with `OpenThread::new_with`
   * Breaking: `OtThreadRunner::run` and `run_coex` take `&mut self`
 * New: for a factory reset, `ot::reset_settings`, which forgets the persisted OpenThread settings but the SRP key, and `EspNvsKvBlobStore::remove_all`
@@ -29,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Breaking: on `embassy-net` from GIT, which runs on `xarxa` instead of `smoltcp`
 * nRF54L: `embassy-time` runs on GRTC CC 0, as MPSL takes CC 7 to 11
 * New: Matter over TCP with `embassy-net`, behind the `tcp` feature (`EnetStack::new_with_tcp`, `with_tcp_config`)
-* New: `WifiConfig` and `with_wifi_config` on `EspWifiRadio` and `EspWifiController`, to configure Matter scan settings, 802.11 protocols (e.g. 802.11ax on ESP32-C6), and station association options
+* New: `WifiConfig` and `with_wifi_config` on `EspWifiRadio` and `EspWifiController`, to configure Matter scan settings (default per channel: `ESP_WIFI_SCAN_TYPE_DEFAULT`), 802.11 protocols (e.g. 802.11ax on ESP32-C6), and station association options
 * Fix: the ESP Wi-Fi scan reports the strongest networks first, and scans each channel for 120 ms, as ESP-IDF does
 * Fix: with the `nimble` backend, the BLE peripheral stops advertising and disconnects when the commissioning window closes; before, a controller that outlives the peripheral's run (`ControllerGattPeripheral`, e.g. the Pico W) kept advertising. The `trouble` backend still has this problem (TODO)
 * Breaking: no `edge-nal`, `edge-nal-embassy` or `edge-nal-openthread`; `EnetStack` and `OtNetStack` implement the `NetStack` of `rs_matter::stack` themselves. The `nal` module and the `edge-nal-embassy` re-export in `enet` are gone

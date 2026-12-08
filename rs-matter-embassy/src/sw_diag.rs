@@ -4,8 +4,8 @@
 //! call stacks rather than tasks. An interrupt executor runs on the stack of what it interrupts,
 //! which is the main stack on the supported chips.
 //!
-//! With the `executor-trace` feature, [`trace`] also keeps how busy each executor is, and the
-//! polls of each task.
+//! With the `executor-trace` feature, the `trace` module also keeps how busy each executor is,
+//! and the polls of each task.
 
 use crate::matter::dm::clusters::sw_diag::{SwDiag, ThreadMetric};
 use crate::matter::error::Error;

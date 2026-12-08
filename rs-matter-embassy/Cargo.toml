@@ -16,6 +16,26 @@ rust-version = "1.92"
 test = false
 harness = false
 
+# docs.rs documents the crate for the ESP32-C6, with Wi-Fi, Thread and Matter over TCP: the generic
+# API and the ESP drivers. `openthread` comes prebuilt for this target, so no C toolchain is needed.
+# CI's "Docs" step builds the same; keep the two in sync.
+[package.metadata.docs.rs]
+default-target = "riscv32imac-unknown-none-elf"
+targets = ["riscv32imac-unknown-none-elf"]
+features = [
+    "log",
+    "embassy-net",
+    "esp-thread",
+    "esp-nvs",
+    "openthread-tcp",
+    "large-buffers-4096",
+    "executor-trace",
+    "esp-hal/esp32c6",
+    "esp-radio/esp32c6",
+    "esp-radio/unstable",
+    "openthread-driver-esp/esp32c6",
+]
+
 [features]
 default = ["rustcrypto", "trouble"]
 
@@ -166,6 +186,19 @@ max-exchanges-per-session-5 = ["rs-matter/max-exchanges-per-session-5"] # defaul
 max-exchanges-per-session-4 = ["rs-matter/max-exchanges-per-session-4"]
 max-exchanges-per-session-3 = ["rs-matter/max-exchanges-per-session-3"]
 
+# The size of the largest Matter message, which only Matter over TCP can carry: Matter runs over
+# TCP with one of these, and they enable `tcp`. Without one, Matter runs over UDP only.
+large-buffers = ["large-buffers-65536"]
+large-buffers-1048576 = ["rs-matter/large-buffers-1048576", "_matter-tcp"]
+large-buffers-524288 = ["rs-matter/large-buffers-524288", "_matter-tcp"]
+large-buffers-262144 = ["rs-matter/large-buffers-262144", "_matter-tcp"]
+large-buffers-131072 = ["rs-matter/large-buffers-131072", "_matter-tcp"]
+large-buffers-65536 = ["rs-matter/large-buffers-65536", "_matter-tcp"]
+large-buffers-32768 = ["rs-matter/large-buffers-32768", "_matter-tcp"]
+large-buffers-16384 = ["rs-matter/large-buffers-16384", "_matter-tcp"]
+large-buffers-8192 = ["rs-matter/large-buffers-8192", "_matter-tcp"]
+large-buffers-4096 = ["rs-matter/large-buffers-4096", "_matter-tcp"]
+
 # BLE host backend - exactly one of `trouble` and `nimble` must be enabled, as both would
 # otherwise claim the one BLE controller.
 #   - `trouble` (the default): the pure-Rust `trouble-host` stack.
@@ -188,7 +221,8 @@ nimble-central = ["nimble", "nimble-rs/central"]
 
 # General
 embassy-net = ["dep:embassy-net", "dep:embassy-net-driver", "esp-radio?/wifi"]
-# Enable operational Matter-over-TCP transport over `embassy-net`.
+# TCP sockets over `embassy-net`: for the application, and for Matter with a `large-buffers-*`
+# feature.
 tcp = ["embassy-net?/tcp-listener"]
 # How busy the executors are, and the polls of their tasks (`sw_diag::trace`), from the trace
 # hooks of `embassy-executor`.
@@ -212,7 +246,8 @@ rp235xa = ["embassy-rp/rp235xa"]
 rp235xb = ["embassy-rp/rp235xb"]
 nrf = ["embassy-nrf", "nrf-sdc", "nrf-mpsl", "nrf-802154"]
 openthread = ["dep:openthread"]
-# TCP sockets over OpenThread, for the application (`EmbassyThread::with_tcp`)
+# TCP sockets over OpenThread: for the application (`EmbassyThread::with_tcp`), and for Matter
+# with a `large-buffers-*` feature.
 openthread-tcp = ["openthread?/tcp"]
 # Build OpenThread as a Full Thread Device (router-capable) rather than the
 # default Minimal Thread Device. Enables the route-table diagnostics and the
@@ -254,6 +289,9 @@ _nrf52 = ["nrf", "embassy-nrf/time-driver-rtc1"]
 # `embassy-time` has to be pointed at that instead. On CC 0: MPSL takes CC 7 to
 # 11, and the 802.15.4 driver CC 3 to 5.
 _nrf54l = ["nrf", "embassy-nrf/time-driver-grtc-cc0"]
+
+# Internal: Matter over TCP, which every `large-buffers-*` feature enables.
+_matter-tcp = ["tcp"]
 
 # OpenThread heap-configuration passthroughs (see the `openthread` crate).
 # OpenThread keeps one fixed-size internal heap buffer, shared by its own code

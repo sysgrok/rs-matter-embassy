@@ -7,13 +7,15 @@ use core::future::{ready, Future};
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use core::task::{Context, Waker};
 
-use embassy_net::config::IFACE_ADDR_COUNT;
+#[cfg(feature = "_matter-tcp")]
+use embassy_net::config::TCP_SOCKET_COUNT;
+use embassy_net::config::{IFACE_ADDR_COUNT, UDP_SOCKET_COUNT};
 use embassy_net::driver::{
     Capabilities, Driver, DriverBuf, HardwareAddress as DriverHardwareAddress, LinkState,
     NotSupported, RxWanted,
 };
 use embassy_net::iface::Iface;
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use embassy_net::tcp::{TcpListener, TcpReader, TcpSocket, TcpWriter};
 use embassy_net::udp::UdpSocket;
 use embassy_net::wire::{HardwareAddress, IpAddr as EnetIpAddr, ListenSocketAddr};
@@ -23,24 +25,24 @@ use crate::error::to_net_error;
 use crate::matter::dm::clusters::gen_diag::{InterfaceTypeEnum, NetifDiag, NetifInfo};
 use crate::matter::dm::networks::NetChangeNotif;
 use crate::matter::error::{Error, ErrorCode};
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use crate::matter::transport::network::tcp::FRAME_HDR_LEN;
 use crate::matter::transport::network::{Address, NetworkMulticast, NetworkReceive, NetworkSend};
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use crate::matter::transport::MAX_RX_BUF_SIZE;
 use crate::matter::utils::futures::select;
 use crate::matter::utils::init::{init, init_array_from_fn, zeroed, Init, UnsafeCellInit};
 use crate::matter::utils::storage::Vec;
 use crate::matter::utils::sync::blocking::Mutex;
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use crate::matter::utils::sync::IfMutex;
 use crate::matter::utils::sync::MaybeSend;
 use crate::matter::utils::timers::{Duration, Timer};
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use crate::stack::net::NetTcpStack;
 use crate::stack::net::{NativeStackId, NativeTask, NetSocket, NetStack};
 use crate::stack::network::Embedding;
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 use crate::stack::tcp::{
     TcpConfig, TcpKeepAlive, TcpNetwork, TcpNetworkBuffers, TcpNetworkRead, TcpNetworkSocket,
     TcpNetworkSockets, TcpNetworkWrite,
@@ -61,6 +63,16 @@ pub const ENET_MATTER_TCP_RX_BUF_SIZE_DEFAULT: usize = 1024;
 
 /// The default TX buffer size per Matter-over-TCP socket in [`EnetMatterTcpBuffers`].
 pub const ENET_MATTER_TCP_TX_BUF_SIZE_DEFAULT: usize = 1024;
+
+/// The UDP sockets the Matter stack opens on `embassy-net`: its own, and the one of the mDNS
+/// responder.
+const MATTER_UDP_SOCKETS: usize = 2;
+
+const _: () = core::assert!(
+    UDP_SOCKET_COUNT >= MATTER_UDP_SOCKETS,
+    "`embassy-net` has room for fewer UDP sockets than the Matter stack opens: raise \
+     `XARXA_UDP_SOCKET_COUNT`"
+);
 
 /// The storage of the `embassy-net` stack that `EnetStack` runs over.
 ///
@@ -406,10 +418,19 @@ impl NativeStackId for EnetStackId {
 }
 
 /// An implementation of `NetStack` for the `embassy-net` stack
+///
+/// The Matter stack opens two UDP sockets on it, its own and the one of the mDNS responder, and
+/// with a `large-buffers-*` feature, one TCP listener and up to `SOCKETS` TCP sockets (see
+/// [`EnetMatterTcpBuffers`]). `embassy-net` sizes its tables of sockets at build time, with the
+/// `XARXA_UDP_SOCKET_COUNT`, `XARXA_TCP_SOCKET_COUNT` and `XARXA_TCP_LISTENER_COUNT` environment
+/// variables, which can also go in the `[env]` section of `.cargo/config.toml` (see
+/// `embassy_net::config`). An application that opens sockets of its own on the interface, e.g.
+/// in a task run with `NetStack::run_native`, raises them by as many. The build fails if they
+/// cannot hold the sockets of the Matter stack.
 #[derive(Copy, Clone)]
 pub struct EnetStack<'a> {
     iface: Iface<'a>,
-    #[cfg(feature = "tcp")]
+    #[cfg(feature = "_matter-tcp")]
     tcp: Option<EnetTcpStack<'a>>,
 }
 
@@ -418,13 +439,13 @@ impl<'a> EnetStack<'a> {
     pub const fn new(iface: Iface<'a>) -> Self {
         Self {
             iface,
-            #[cfg(feature = "tcp")]
+            #[cfg(feature = "_matter-tcp")]
             tcp: None,
         }
     }
 
     /// Create a new `EnetStack` instance with Matter-over-TCP enabled.
-    #[cfg(feature = "tcp")]
+    #[cfg(feature = "_matter-tcp")]
     pub fn new_with_tcp<B>(
         iface: Iface<'a>,
         tcp_buffers: &'a B,
@@ -439,7 +460,7 @@ impl<'a> EnetStack<'a> {
 
     /// Create a new `EnetStack` instance with Matter-over-TCP enabled, over TCP buffers of
     /// any sizes.
-    #[cfg(feature = "tcp")]
+    #[cfg(feature = "_matter-tcp")]
     pub(crate) fn new_with_tcp_slots(
         iface: Iface<'a>,
         tcp_buffers: &'a dyn slots::EnetTcpSlots,
@@ -498,7 +519,7 @@ impl<'a> NetStack for EnetStack<'a> {
         ready(self.bind_socket(&addr))
     }
 
-    #[cfg(feature = "tcp")]
+    #[cfg(feature = "_matter-tcp")]
     fn tcp(&self) -> Option<impl NetTcpStack + '_> {
         self.tcp
     }
@@ -522,7 +543,10 @@ impl<'a> NetStack for EnetStack<'a> {
 }
 
 /// Static TCP socket buffers reserved for Matter-over-TCP: `SOCKETS` sockets, each with an RX
-/// buffer of `RX` bytes and a TX buffer of `TX` bytes. Used with the `tcp` feature only.
+/// buffer of `RX` bytes and a TX buffer of `TX` bytes. Used with a `large-buffers-*` feature only.
+///
+/// Each socket also takes one of the TCP sockets of `embassy-net` (`XARXA_TCP_SOCKET_COUNT`,
+/// see [`EnetStack`]).
 pub struct EnetMatterTcpBuffers<
     const SOCKETS: usize = ENET_MAX_TCP_SOCKETS_DEFAULT,
     const RX: usize = ENET_MATTER_TCP_RX_BUF_SIZE_DEFAULT,
@@ -538,6 +562,11 @@ impl<const SOCKETS: usize, const RX: usize, const TX: usize> EnetMatterTcpBuffer
 
     /// Create a new `EnetMatterTcpBuffers` instance.
     pub const fn new() -> Self {
+        #[cfg(feature = "_matter-tcp")]
+        const {
+            Self::check_sockets()
+        }
+
         Self {
             taken: Mutex::new(Cell::new([false; SOCKETS])),
             slots: [Self::SLOT; SOCKETS],
@@ -546,10 +575,24 @@ impl<const SOCKETS: usize, const RX: usize, const TX: usize> EnetMatterTcpBuffer
 
     /// Return an in-place initializer for `EnetMatterTcpBuffers`.
     pub fn init() -> impl Init<Self> {
+        #[cfg(feature = "_matter-tcp")]
+        const {
+            Self::check_sockets()
+        }
+
         init!(Self {
             taken: Mutex::new(Cell::new([false; SOCKETS])),
             slots <- init_array_from_fn(|_| UnsafeCell::init(EnetTcpSlot::init())),
         })
+    }
+
+    #[cfg(feature = "_matter-tcp")]
+    const fn check_sockets() {
+        core::assert!(
+            SOCKETS <= TCP_SOCKET_COUNT,
+            "`embassy-net` has room for fewer TCP sockets than the `SOCKETS` of \
+             `EnetMatterTcpBuffers`: raise `XARXA_TCP_SOCKET_COUNT`"
+        );
     }
 }
 
@@ -615,8 +658,8 @@ impl<const SOCKETS: usize, const RX: usize, const TX: usize> slots::EnetTcpSlots
 /// sizes. Private, so that only `EnetMatterTcpBuffers` implements
 /// [`EnetMatterTcpBuffersAccess`].
 pub(crate) mod slots {
-    // Without the `tcp` feature, nothing takes the slots.
-    #[cfg_attr(not(feature = "tcp"), allow(dead_code))]
+    // Without a `large-buffers-*` feature, nothing takes the slots.
+    #[cfg_attr(not(feature = "_matter-tcp"), allow(dead_code))]
     pub trait EnetTcpSlots {
         /// Take a free slot: its index and its RX and TX buffers, which stay taken until
         /// [`give_back`](Self::give_back).
@@ -650,13 +693,13 @@ impl<const RX: usize, const TX: usize> EnetTcpSlot<RX, TX> {
 }
 
 /// Gives a taken slot of `EnetMatterTcpBuffers` back when dropped.
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 pub struct EnetTcpSlotRef<'a> {
     buffers: &'a dyn slots::EnetTcpSlots,
     index: usize,
 }
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 impl Drop for EnetTcpSlotRef<'_> {
     fn drop(&mut self) {
         self.buffers.give_back(self.index);
@@ -664,12 +707,12 @@ impl Drop for EnetTcpSlotRef<'_> {
 }
 
 /// Caller-owned Matter TCP frame and slot buffers for [`EnetStack`].
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 pub type EnetMatterTcpTransportBuffers =
     TcpNetworkBuffers<{ MAX_RX_BUF_SIZE }, 1, { MAX_RX_BUF_SIZE + FRAME_HDR_LEN }>;
 
 /// An implementation of `NetTcpStack` for the `embassy-net` stack.
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 #[derive(Copy, Clone)]
 pub struct EnetTcpStack<'a> {
     stack: Stack<'a>,
@@ -678,7 +721,7 @@ pub struct EnetTcpStack<'a> {
     tcp_config: &'a TcpConfig,
 }
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 impl<'a> EnetTcpStack<'a> {
     /// Create a listener bound to `addr` using this stack's TCP buffers.
     pub fn listener(&self, addr: SocketAddr) -> Result<EnetTcpListener<'a>, Error> {
@@ -686,7 +729,7 @@ impl<'a> EnetTcpStack<'a> {
     }
 }
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 impl<'a> NetTcpStack for EnetTcpStack<'a> {
     type Tcp<'t>
         = TcpNetwork<'a, EnetTcpListener<'a>, { MAX_RX_BUF_SIZE }, 1>
@@ -701,14 +744,14 @@ impl<'a> NetTcpStack for EnetTcpStack<'a> {
 }
 
 /// Owned Matter-over-TCP listener for `embassy-net`.
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 pub struct EnetTcpListener<'a> {
     stack: Stack<'a>,
     buffers: &'a dyn slots::EnetTcpSlots,
     listener: IfMutex<TcpListener<'a>>,
 }
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 impl<'a> EnetTcpListener<'a> {
     /// Create a new Matter-over-TCP listener bound to `addr`.
     pub fn new<B>(stack: Stack<'a>, buffers: &'a B, addr: SocketAddr) -> Result<Self, Error>
@@ -734,7 +777,7 @@ impl<'a> EnetTcpListener<'a> {
     }
 }
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 impl<'a> TcpNetworkSockets for EnetTcpListener<'a> {
     type Socket = EnetTcpSocket<'a>;
 
@@ -774,7 +817,7 @@ impl<'a> TcpNetworkSockets for EnetTcpListener<'a> {
 }
 
 /// The TCP stream socket of `EnetStack`.
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 pub struct EnetTcpSocket<'a> {
     socket: TcpSocket<'a, 'a>,
     timeout: Option<Duration>,
@@ -782,7 +825,7 @@ pub struct EnetTcpSocket<'a> {
     _slot_ref: EnetTcpSlotRef<'a>,
 }
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 impl EnetTcpSocket<'_> {
     /// Return the configured inactivity timeout of the underlying `embassy-net` socket.
     #[doc(hidden)]
@@ -791,7 +834,7 @@ impl EnetTcpSocket<'_> {
     }
 }
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 impl<'d> TcpNetworkSocket for EnetTcpSocket<'d> {
     type Read<'a>
         = EnetTcpReader<'a, 'd>
@@ -838,10 +881,10 @@ impl<'d> TcpNetworkSocket for EnetTcpSocket<'d> {
 }
 
 /// Readable half of `EnetTcpSocket`.
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 pub struct EnetTcpReader<'a, 'd>(TcpReader<'a, 'd>);
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 impl TcpNetworkRead for EnetTcpReader<'_, '_> {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
         self.0.read(buf).await.map_err(to_net_error)
@@ -849,10 +892,10 @@ impl TcpNetworkRead for EnetTcpReader<'_, '_> {
 }
 
 /// Writable half of `EnetTcpSocket`.
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 pub struct EnetTcpWriter<'a, 'd>(TcpWriter<'a, 'd>);
 
-#[cfg(feature = "tcp")]
+#[cfg(feature = "_matter-tcp")]
 impl TcpNetworkWrite for EnetTcpWriter<'_, '_> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
         self.0.write(buf).await.map_err(to_net_error)

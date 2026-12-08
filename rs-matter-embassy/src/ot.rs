@@ -10,6 +10,8 @@ use openthread::{
     OtUdpResources, RamSettings, RamSettingsChange, SettingsKey, SharedRamSettings, SrpConf,
     SrpService, UdpSocket,
 };
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+use openthread::{TcpListener, TcpSocket};
 
 use rs_matter::crypto::Crypto;
 use rs_matter::fabric::MAX_FABRICS;
@@ -17,9 +19,18 @@ use rs_matter::persist::KvBlobStoreAccess;
 use rs_matter::stack::mdns::Mdns;
 use rs_matter::stack::net::{NativeStackId, NativeTask, NetSocket, NetStack};
 use rs_matter::stack::network::Embedding;
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+use rs_matter::stack::tcp::{
+    NetTcpStack, TcpConfig, TcpNetwork, TcpNetworkBuffers, TcpNetworkRead, TcpNetworkSocket,
+    TcpNetworkSockets, TcpNetworkWrite,
+};
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+use rs_matter::transport::network::tcp::FRAME_HDR_LEN;
 use rs_matter::transport::network::{
     Address, MatterLocalService, NetworkMulticast, NetworkReceive, NetworkSend,
 };
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+use rs_matter::transport::MAX_RX_BUF_SIZE;
 use rs_matter::Matter;
 
 use crate::error::to_net_error;
@@ -264,12 +275,41 @@ impl NativeStackId for OtStackId {
 }
 
 /// An implementation of `NetStack` for `openthread`
-pub struct OtNetStack<'d>(OpenThread<'d>);
+pub struct OtNetStack<'d> {
+    ot: OpenThread<'d>,
+    #[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+    tcp: Option<OtTcpStack<'d>>,
+}
 
 impl<'d> OtNetStack<'d> {
     /// Create a new `OtNetStack` instance
     pub const fn new(ot: OpenThread<'d>) -> Self {
-        Self(ot)
+        Self {
+            ot,
+            #[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+            tcp: None,
+        }
+    }
+
+    /// Create a new `OtNetStack` instance with Matter-over-TCP enabled.
+    ///
+    /// `ot` has to have TCP resources (`OtOptions::tcp`), of which Matter takes one listener
+    /// and two sockets: its connection, and the one an accept holds while it waits for the
+    /// next connection.
+    #[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+    pub fn new_with_tcp(
+        ot: OpenThread<'d>,
+        matter_tcp_buffers: &'d OtMatterTcpTransportBuffers,
+        tcp_config: &'d TcpConfig,
+    ) -> Self {
+        Self {
+            tcp: Some(OtTcpStack {
+                ot: ot.clone(),
+                matter_tcp_buffers,
+                tcp_config,
+            }),
+            ot,
+        }
     }
 
     fn bind_socket(&self, addr: &SocketAddr) -> Result<OtNetSocket<'d>, Error> {
@@ -277,11 +317,11 @@ impl<'d> OtNetStack<'d> {
             return Err(ErrorCode::NoNetworkInterface.into());
         };
 
-        let socket = UdpSocket::bind(self.0.clone(), addr).map_err(to_net_error)?;
+        let socket = UdpSocket::bind(self.ot.clone(), addr).map_err(to_net_error)?;
 
         Ok(OtNetSocket {
             socket,
-            ot: self.0.clone(),
+            ot: self.ot.clone(),
         })
     }
 }
@@ -301,12 +341,17 @@ impl<'d> NetStack for OtNetStack<'d> {
         ready(self.bind_socket(&addr))
     }
 
+    #[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+    fn tcp(&self) -> Option<impl NetTcpStack + '_> {
+        self.tcp.as_ref()
+    }
+
     fn run_native<T, O>(&self, task: T) -> impl Future<Output = Option<O>>
     where
         T: for<'a> NativeTask<'a, Output = O>,
         O: MaybeSend,
     {
-        let run = OtStackId::downcast::<<T as NativeTask<'_>>::StackId>(self.0.clone())
+        let run = OtStackId::downcast::<<T as NativeTask<'_>>::StackId>(self.ot.clone())
             .ok()
             .map(|ot| task.run(ot));
 
@@ -388,6 +433,114 @@ impl NetworkMulticast for &OtNetSocket<'_> {
             IpAddr::V6(addr) => self.ot.leave_multicast(addr).map_err(to_net_error),
             IpAddr::V4(_) => Ok(()),
         })
+    }
+}
+
+/// Caller-owned Matter TCP frame and slot buffers for [`OtNetStack`].
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+pub type OtMatterTcpTransportBuffers =
+    TcpNetworkBuffers<{ MAX_RX_BUF_SIZE }, 1, { MAX_RX_BUF_SIZE + FRAME_HDR_LEN }>;
+
+/// An implementation of `NetTcpStack` for `openthread`.
+///
+/// The TCP of OpenThread has a fixed keep-alive, which probes a connection only after it has
+/// been idle for two hours, so the keep-alive of `TcpConfig` is not applied; its idle timeout
+/// can close idle connections sooner.
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+pub struct OtTcpStack<'a> {
+    ot: OpenThread<'a>,
+    matter_tcp_buffers: &'a OtMatterTcpTransportBuffers,
+    tcp_config: &'a TcpConfig,
+}
+
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+impl<'a> NetTcpStack for OtTcpStack<'a> {
+    type Tcp<'t>
+        = TcpNetwork<'a, OtTcpListener<'a>, { MAX_RX_BUF_SIZE }, 1>
+    where
+        Self: 't;
+
+    fn bind(&self, addr: SocketAddr) -> impl Future<Output = Result<Self::Tcp<'_>, Error>> {
+        ready(
+            OtTcpListener::bind(self.ot.clone(), &addr).and_then(|listener| {
+                TcpNetwork::new(listener, self.matter_tcp_buffers, self.tcp_config)
+            }),
+        )
+    }
+}
+
+/// The Matter-over-TCP listener of `OtNetStack`.
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+pub struct OtTcpListener<'a>(TcpListener<'a>);
+
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+impl<'a> OtTcpListener<'a> {
+    fn bind(ot: OpenThread<'a>, addr: &SocketAddr) -> Result<Self, Error> {
+        let SocketAddr::V6(addr) = addr else {
+            return Err(ErrorCode::NoNetworkInterface.into());
+        };
+
+        TcpListener::bind(ot, addr).map(Self).map_err(to_net_error)
+    }
+}
+
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+impl<'a> TcpNetworkSockets for OtTcpListener<'a> {
+    type Socket = OtTcpSocket<'a>;
+
+    async fn accept(&self) -> Result<(SocketAddr, Self::Socket), Error> {
+        let (socket, addr) = self.0.accept().await.map_err(to_net_error)?;
+
+        Ok((SocketAddr::V6(addr), OtTcpSocket(socket)))
+    }
+}
+
+/// The TCP stream socket of `OtNetStack`.
+///
+/// Dropping it resets the connection right away, so it keeps the default `abort`.
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+pub struct OtTcpSocket<'a>(TcpSocket<'a>);
+
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+impl<'d> TcpNetworkSocket for OtTcpSocket<'d> {
+    type Read<'a>
+        = OtTcpReader<'a, 'd>
+    where
+        Self: 'a;
+
+    type Write<'a>
+        = OtTcpWriter<'a, 'd>
+    where
+        Self: 'a;
+
+    fn split(&mut self) -> (Self::Read<'_>, Self::Write<'_>) {
+        (OtTcpReader(&self.0), OtTcpWriter(&self.0))
+    }
+
+    async fn close(&mut self) -> Result<(), Error> {
+        self.0.close().await.map_err(to_net_error)
+    }
+}
+
+/// Readable half of `OtTcpSocket`.
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+pub struct OtTcpReader<'a, 'd>(&'a TcpSocket<'d>);
+
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+impl TcpNetworkRead for OtTcpReader<'_, '_> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        self.0.read(buf).await.map_err(to_net_error)
+    }
+}
+
+/// Writable half of `OtTcpSocket`.
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+pub struct OtTcpWriter<'a, 'd>(&'a TcpSocket<'d>);
+
+#[cfg(all(feature = "_matter-tcp", feature = "openthread-tcp"))]
+impl TcpNetworkWrite for OtTcpWriter<'_, '_> {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
+        self.0.write(buf).await.map_err(to_net_error)
     }
 }
 
