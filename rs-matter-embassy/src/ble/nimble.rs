@@ -23,7 +23,7 @@ use rs_matter::transport::network::btp::{
 };
 use rs_matter::transport::network::BtAddr;
 use rs_matter::utils::cell::RefCell;
-use rs_matter::utils::futures::{select, select3, Coalesce};
+use rs_matter::utils::futures::{select, Coalesce};
 use rs_matter::utils::init::{init, Init};
 use rs_matter::utils::storage::Vec;
 use rs_matter::utils::sync::blocking::Mutex;
@@ -70,6 +70,8 @@ const BLE_ERR_REM_USER_CONN_TERM: u8 = 0x13;
 extern "C" {
     /// NimBLE's `ble_gap_terminate`, which `nimble-rs` wraps only with its `central` feature.
     fn ble_gap_terminate(conn_handle: u16, hci_reason: u8) -> core::ffi::c_int;
+    /// NimBLE's `ble_gap_adv_active`, which `nimble-rs` does not wrap.
+    fn ble_gap_adv_active() -> core::ffi::c_int;
 }
 
 /// The advertising interval, in NimBLE's 0.625ms units (160ms).
@@ -84,18 +86,22 @@ const ADV_ITVL: u16 = (160_000u32 / 625) as u16;
 
 // The Matter BTP service UUIDs, as `const BleUuid`s (NimBLE stores 128-bit UUIDs LSB-first; the
 // `BleUuid` constructors handle that).
-const SVC_UUID: BleUuid = BleUuid::uuid16(MATTER_BLE_SERVICE_UUID16);
-const C1_UUID: BleUuid = BleUuid::uuid128(C1_CHARACTERISTIC_UUID);
-const C2_UUID: BleUuid = BleUuid::uuid128(C2_CHARACTERISTIC_UUID);
-const C3_UUID: BleUuid = BleUuid::uuid128(C3_CHARACTERISTIC_UUID);
+/// The UUID of the Matter BTP GATT service.
+pub const BTP_SERVICE_UUID: BleUuid = BleUuid::uuid16(MATTER_BLE_SERVICE_UUID16);
+/// The UUID of characteristic `C1` of the Matter BTP GATT service, which the peer writes.
+pub const BTP_C1_UUID: BleUuid = BleUuid::uuid128(C1_CHARACTERISTIC_UUID);
+/// The UUID of characteristic `C2` of the Matter BTP GATT service, which is indicated to the peer.
+pub const BTP_C2_UUID: BleUuid = BleUuid::uuid128(C2_CHARACTERISTIC_UUID);
+/// The UUID of characteristic `C3` of the Matter BTP GATT service, which the peer reads.
+pub const BTP_C3_UUID: BleUuid = BleUuid::uuid128(C3_CHARACTERISTIC_UUID);
 
 // The Matter BTP GATT service, defined statically at compile time (in flash). `C1` is written by
 // the peer, `C2` is indicated to the peer, `C3` is read by the peer.
 gatt_services!(SERVICES {
-    primary(SVC_UUID) {
-        chr(C1_UUID, Write);
-        chr(C2_UUID, Indicate);
-        chr(C3_UUID, Read);
+    primary(BTP_SERVICE_UUID) {
+        chr(BTP_C1_UUID, Write);
+        chr(BTP_C2_UUID, Indicate);
+        chr(BTP_C3_UUID, Read);
     }
 });
 
@@ -104,28 +110,26 @@ gatt_services!(SERVICES {
 /// ever grows another service, this alias no longer matches and the compiler says so.
 type Services = &'static GattServices<2>;
 
-/// The context of the currently running peripheral, as an address (`0` when none is running).
-///
-/// The event hooks are `'static` (they capture nothing), so they reach the context through this
-/// global rather than by borrowing it. Only one BTP peripheral can run at a time, which the `Ble`
-/// singleton (and `NimbleBtpGattContext::reset`) enforces.
-///
-/// A critical-section-guarded `Cell` rather than an `AtomicPtr`: `core::sync::atomic` is absent on
-/// the atomic-less baremetal targets this crate supports (e.g. `riscv32imc` for the `esp32c3`),
-/// and a critical section is required infrastructure here anyway.
-static CONTEXT: Mutex<Cell<usize>, CriticalSectionRawMutex> = Mutex::new(Cell::new(0));
+/// The GATT service table with just the Matter BTP service, for a `Ble` host built by the user
+/// (see `NimbleBtpGattService`).
+pub static BTP_SERVICES: &GattServices<2> = &SERVICES;
 
-fn set_context(context: Option<&NimbleBtpGattContext>) {
-    let addr = context.map_or(0, |context| context as *const _ as usize);
-    CONTEXT.lock(|cell| cell.set(addr));
+/// The attribute handles of the Matter BTP characteristics, `0` until the `Ble` host reports them.
+#[derive(Clone, Copy)]
+struct BtpHandles {
+    c1: u16,
+    c2: u16,
+    c3: u16,
 }
 
-fn context() -> Option<&'static NimbleBtpGattContext> {
-    let context = CONTEXT.lock(|cell| cell.get()) as *const NimbleBtpGattContext;
-
-    // SAFETY: the address is published by `run` and unpublished before `run` returns, and the
-    // context outlives the peripheral.
-    unsafe { context.as_ref() }
+impl BtpHandles {
+    const fn new() -> Self {
+        Self {
+            c1: 0,
+            c2: 0,
+            c3: 0,
+        }
+    }
 }
 
 /// The state of the connection to the (single) peer we are talking to.
@@ -142,14 +146,13 @@ struct State {
     conn_gen: usize,
     /// The `conn_gen` the BTP session was last reset for (see `State::sync_btp`)
     btp_gen: Option<usize>,
-    /// The value attribute handle of `C2`, learned from the registration event; indications are
-    /// addressed to it. `0` until the `Ble` host reports it.
-    c2_val_handle: u16,
     in_data: Vec<u8, MAX_MTU_SIZE>,
     out_data: Vec<u8, MAX_MTU_SIZE>,
     /// Set by the host-sync / disconnect hooks to request (re)advertising; consumed by the outgoing
     /// pump (advertising is synchronous, so it needs no future of its own).
     need_advertise: bool,
+    /// Whether advertising was started and no connection came from it yet
+    advertising: bool,
     /// The raw advertising payload, kept so that advertising can be restarted on disconnect
     adv_data: Vec<u8, MAX_ADV_DATA_SIZE>,
 }
@@ -161,10 +164,10 @@ impl State {
             connection: None,
             conn_gen: 0,
             btp_gen: None,
-            c2_val_handle: 0,
             in_data: Vec::new(),
             out_data: Vec::new(),
             need_advertise: false,
+            advertising: false,
             adv_data: Vec::new(),
         }
     }
@@ -174,10 +177,10 @@ impl State {
             connection: None,
             conn_gen: 0,
             btp_gen: None,
-            c2_val_handle: 0,
             in_data <- Vec::init(),
             out_data <- Vec::init(),
             need_advertise: false,
+            advertising: false,
             adv_data <- Vec::init(),
         })
     }
@@ -198,7 +201,8 @@ impl State {
     }
 }
 
-/// The `'static` state of the `NimbleBtpGattPeripheral` struct.
+/// The `'static` state of the `NimbleBtpGattPeripheral` and `NimbleBtpGattService` structs, and
+/// the event hooks of the `Ble` host which feed it.
 /// Isolated as a separate struct to allow for `const fn` construction
 /// and static allocation.
 pub struct NimbleBtpGattContext {
@@ -209,6 +213,9 @@ pub struct NimbleBtpGattContext {
     /// `state.borrow_mut()`. A separate (nestable) critical-section cell lets that re-entrant hook
     /// clear it without re-borrowing `state` (which would panic with `BorrowMutError`).
     out_nack: Mutex<Cell<bool>, CriticalSectionRawMutex>,
+    /// The attribute handles of the BTP characteristics, from the registration events. Outside of
+    /// `state` for the same reason as `out_nack`.
+    handles: Mutex<Cell<BtpHandles>, CriticalSectionRawMutex>,
     /// A signal used to awake the `process_incoming()` loop as there might be incoming data (c1 writes) to process.
     notify_process_incoming: Signal<Option<()>, CriticalSectionRawMutex>,
     /// A signal used to awake the `process_outgoing()` loop as there might be outgoing data (c2
@@ -224,6 +231,7 @@ impl NimbleBtpGattContext {
         Self {
             state: Mutex::new(RefCell::new(State::new())),
             out_nack: Mutex::new(Cell::new(false)),
+            handles: Mutex::new(Cell::new(BtpHandles::new())),
             notify_process_incoming: Signal::new(None),
             notify_process_outgoing: Signal::new(None),
         }
@@ -235,9 +243,214 @@ impl NimbleBtpGattContext {
         init!(Self {
             state <- Mutex::init(RefCell::init(State::init())),
             out_nack: Mutex::new(Cell::new(false)),
+            handles: Mutex::new(Cell::new(BtpHandles::new())),
             notify_process_incoming <- Signal::init(None),
             notify_process_outgoing <- Signal::init(None),
         })
+    }
+
+    /// Pass a host event of the `Ble` host to the service, which the user handles too.
+    ///
+    /// The service advertises once the host is in sync, and again after every reset of the host.
+    pub fn on_host_event(&self, event: HostEvent) {
+        if matches!(event, HostEvent::Sync) {
+            self.state.lock(|state| {
+                let mut state = state.borrow_mut();
+
+                // A host reset ends the advertising
+                state.advertising = false;
+                state.need_advertise = true;
+            });
+
+            self.notify_process_outgoing.signal(());
+        }
+    }
+
+    /// Pass a GAP event of the `Ble` host to the service: `Ok` with what the hook returns if the
+    /// event is one of the service, else `Err` with the event, for the user to handle.
+    ///
+    /// The subscription and indication events of the BTP service come to the GATT server hook.
+    pub fn on_gap_event<'e>(&self, event: GapEvent<'e>) -> Result<i32, GapEvent<'e>> {
+        if !self.owns_gap_event(&event) {
+            return Err(event);
+        }
+
+        match event {
+            GapEvent::Connect {
+                conn_handle,
+                status,
+            } => {
+                // The advertising has ended
+                self.state.lock(|s| s.borrow_mut().advertising = false);
+
+                if status.is_err() {
+                    warn!("BLE connection failed: {:?}", debug2format!(status));
+                    // The attempt failed, so we have to advertise again.
+                    self.state.lock(|s| s.borrow_mut().need_advertise = true);
+                    self.notify_process_outgoing.signal(());
+                    return Ok(0);
+                }
+
+                let peer = conn_find(conn_handle)
+                    .map(|desc| BtAddr(desc.peer_addr().val()))
+                    .unwrap_or(BtAddr([0; 6]));
+                let mtu = att_mtu(conn_handle).ok();
+
+                self.state.lock(|state| {
+                    let mut state = state.borrow_mut();
+
+                    state.conn_gen = state.conn_gen.wrapping_add(1);
+                    state.in_data.clear();
+                    state.out_data.clear();
+                    state.connection = Some(Connection {
+                        peer,
+                        conn_handle,
+                        subscribed: false,
+                        mtu,
+                    });
+                });
+
+                self.set_out_nack(false);
+
+                info!("BLE connected, handle: {}", conn_handle);
+
+                self.notify_process_incoming.signal(());
+            }
+            GapEvent::Disconnect { reason, .. } => {
+                self.state.lock(|state| {
+                    let mut state = state.borrow_mut();
+
+                    state.connection = None;
+                    state.in_data.clear();
+                    state.out_data.clear();
+                    // Nobody is connected anymore, so become discoverable again.
+                    state.need_advertise = true;
+                });
+
+                self.set_out_nack(false);
+
+                info!("BLE disconnected, reason: {:?}", debug2format!(reason));
+
+                self.notify_process_incoming.signal(());
+                self.notify_process_outgoing.signal(());
+            }
+            GapEvent::Mtu { value, .. } => {
+                self.state.lock(|state| {
+                    if let Some(conn) = state.borrow_mut().connection.as_mut() {
+                        conn.mtu = Some(value);
+                    }
+                });
+
+                trace!("MTU negotiated: {}", value);
+            }
+            _ => {}
+        }
+
+        Ok(0)
+    }
+
+    /// Pass a GATT server event of the `Ble` host to the service: `Ok` with what the hook returns if
+    /// the event is one of the service, else `Err` with the event, for the user to handle.
+    ///
+    /// Learn the BTP handles, ingest `C1` writes, answer `C3` reads (empty), and track `C2`
+    /// subscriptions and indication completions.
+    pub fn on_gatts_event<'e>(&self, event: GattsEvent<'e>) -> Result<u8, GattsEvent<'e>> {
+        let handles = self.handles();
+
+        let ours = match &event {
+            // Taken even when no service runs, as the host registers the services when it starts
+            GattsEvent::Register(BleGattRegister::Characteristic {
+                uuid, val_handle, ..
+            }) => self.set_handle(uuid, *val_handle),
+            GattsEvent::Register(_) => false,
+            GattsEvent::Write { attr_handle, .. } => *attr_handle == handles.c1,
+            GattsEvent::Read { attr_handle, .. } => *attr_handle == handles.c3,
+            GattsEvent::SubscriptionChanged { attr_handle, .. }
+            | GattsEvent::NotifyComplete { attr_handle, .. } => *attr_handle == handles.c2,
+        };
+
+        if !ours {
+            return Err(event);
+        }
+
+        match event {
+            GattsEvent::Register(_) => {}
+            // A `C1` write carries an incoming BTP packet.
+            GattsEvent::Write {
+                conn_handle, data, ..
+            } => {
+                let result = self.state.lock(|state| {
+                    let mut state = state.borrow_mut();
+
+                    match state.connection.as_ref() {
+                        Some(conn) if conn.conn_handle == conn_handle => (),
+                        // Not from the peer of the service
+                        _ => return Ok(false),
+                    }
+
+                    if !state.in_data.is_empty() {
+                        // The previous write has not been processed yet.
+                        return Err(());
+                    }
+
+                    state.in_data.resize_default(MAX_MTU_SIZE).map_err(|_| ())?;
+
+                    let len = data.read(&mut state.in_data).map_err(|_| ())?;
+                    state.in_data.truncate(len);
+
+                    Ok(true)
+                });
+
+                match result {
+                    Ok(true) => self.notify_process_incoming.signal(()),
+                    Ok(false) => (),
+                    Err(()) => return Ok(BLE_ATT_ERR_INSUFFICIENT_RES),
+                }
+            }
+            // A `C3` read: answered with an empty payload (no additional commissioning data).
+            GattsEvent::Read { .. } => {}
+            // A `C2` subscription change: gate outgoing indications on it. Teardown and bond
+            // restore report the resulting state too, so `cur_indicate` is all we need.
+            GattsEvent::SubscriptionChanged {
+                conn_handle,
+                cur_indicate,
+                ..
+            } => {
+                self.state.lock(|state| {
+                    if let Some(conn) = state.borrow_mut().connection.as_mut() {
+                        if conn.conn_handle == conn_handle {
+                            conn.subscribed = cur_indicate;
+                        }
+                    }
+                });
+
+                info!(
+                    "Peer {} to `C2`",
+                    if cur_indicate {
+                        "subscribed"
+                    } else {
+                        "unsubscribed"
+                    }
+                );
+
+                self.notify_process_outgoing.signal(());
+            }
+            // An indication completed (peer confirmed, or it failed); the next one may go out.
+            GattsEvent::NotifyComplete {
+                indication, status, ..
+            } => {
+                if indication && (status == BLE_HS_EDONE || status != 0) {
+                    // `out_nack` lives *outside* `state`, so this can run re-entrantly from inside
+                    // `ble.indicate()` (which is called while `process_outgoing` holds
+                    // `state.borrow_mut()`) without re-borrowing `state`.
+                    self.set_out_nack(false);
+
+                    self.notify_process_outgoing.signal(());
+                }
+            }
+        }
+
+        Ok(0)
     }
 
     pub(crate) fn reset(&self) {
@@ -250,8 +463,7 @@ impl NimbleBtpGattContext {
             state.out_data.clear();
             state.adv_data.clear();
             state.need_advertise = false;
-            // Re-reported by the `Register` events of the next `Ble` instance
-            state.c2_val_handle = 0;
+            state.advertising = false;
         });
 
         self.set_out_nack(false);
@@ -275,6 +487,55 @@ impl NimbleBtpGattContext {
                 .connection
                 .as_ref()
                 .map(|conn| conn.conn_handle)
+        })
+    }
+
+    /// Whether a GAP event of the `Ble` host is one of the BTP connection.
+    fn owns_gap_event(&self, event: &GapEvent<'_>) -> bool {
+        self.state.lock(|state| {
+            let state = state.borrow();
+
+            match event {
+                // NimBLE ends the advertising before it reports the connection which came from it
+                GapEvent::Connect { .. } => {
+                    // SAFETY: a plain NimBLE host call, like the ones `nimble-rs` wraps
+                    state.advertising && unsafe { ble_gap_adv_active() } == 0
+                }
+                GapEvent::Disconnect { conn_handle, .. } | GapEvent::Mtu { conn_handle, .. } => {
+                    state
+                        .connection
+                        .as_ref()
+                        .is_some_and(|conn| conn.conn_handle == *conn_handle)
+                }
+                _ => false,
+            }
+        })
+    }
+
+    /// The attribute handles of the BTP characteristics.
+    fn handles(&self) -> BtpHandles {
+        self.handles.lock(Cell::get)
+    }
+
+    /// Record the value handle of the BTP characteristic `uuid`; `false` if it is none of them.
+    fn set_handle(&self, uuid: &BleUuid, val_handle: u16) -> bool {
+        self.handles.lock(|cell| {
+            let mut handles = cell.get();
+
+            let handle = if *uuid == BTP_C1_UUID {
+                &mut handles.c1
+            } else if *uuid == BTP_C2_UUID {
+                &mut handles.c2
+            } else if *uuid == BTP_C3_UUID {
+                &mut handles.c3
+            } else {
+                return false;
+            };
+
+            *handle = val_handle;
+            cell.set(handles);
+
+            true
         })
     }
 
@@ -329,29 +590,15 @@ where
         service_name: &str,
         service_adv_data: &AdvData,
     ) -> Result<(), Error> {
-        self.context.reset();
+        let context = self.context;
 
-        self.context.state.lock(|state| {
-            let mut state = state.borrow_mut();
-
-            for byte in service_adv_data.iter() {
-                state
-                    .adv_data
-                    .push(byte)
-                    .map_err(|_| Error::new(ErrorCode::NoSpace))?;
-            }
-
-            Ok::<_, Error>(())
-        })?;
-
-        // Publish the context so that the `'static` event hooks can reach it. Unpublished when
-        // `run` returns; any hook racing in afterwards sees `None` and no-ops.
-        set_context(Some(self.context));
-        let _guard = scopeguard::guard((), |_| set_context(None));
+        // Declared before the host, as it borrows them
+        let on_host = move |event| context.on_host_event(event);
+        let on_gap = move |event: GapEvent<'_>| context.on_gap_event(event).unwrap_or(0);
+        let on_gatts = move |event: GattsEvent<'_>| context.on_gatts_event(event).unwrap_or(0);
 
         // Initialize the host and register the static Matter BTP service table (in flash). The host
-        // is not driven yet - that happens in `Ble::run` below, after the hooks are set. Dropped
-        // (and hence deinitialized) before `_guard`, when this future completes.
+        // is not driven yet - that happens in `Ble::run` below, after the hooks are set.
         //
         // TODO: inject an MPSL-aware `Parker` here (`Ble::new_with_services_and_parker`) for the
         // `nrf` backend.
@@ -373,7 +620,7 @@ where
         // Only worth doing if Thread coexistence misbehaves: the stalls are short (one HCI
         // command-ack round-trip to an in-process controller), and Thread has been stable since the
         // advertising interval stopped competing with it for radio timeslots (see `ADV_ITVL`).
-        let ble: Ble<'_, Services> = Ble::new_with_services(&SERVICES).map_err(|e| {
+        let ble: Ble<'_, Services> = Ble::new_with_services(BTP_SERVICES).map_err(|e| {
             error!(
                 "NimBLE host init failed: {:?}. `BleError(6)` (`BLE_HS_ENOMEM`) means the C heap \
                  is too small - the host allocates its mbuf / transport pools (~13K with the \
@@ -383,39 +630,18 @@ where
             Error::from(ErrorCode::BtpError)
         })?;
 
-        // The hooks are plain `fn` items: they capture nothing and reach the peripheral state
-        // through the global `CONTEXT`, so no `unsafe` borrowing is needed.
-        ble.host_subscribe(&on_host_event);
-        ble.gap_subscribe(&on_gap_event);
-        ble.gatts_subscribe(&on_gatts_event);
+        ble.host_subscribe(&on_host);
+        ble.gap_subscribe(&on_gap);
+        ble.gatts_subscribe(&on_gatts);
 
-        ble.set_device_name(service_name)
-            .map_err(to_matter_err_ble)?;
-
-        info!(
-            "BTP service registered, device name set to `{}`",
-            service_name
-        );
-
-        // Three concurrent pumps: the NimBLE host itself, incoming C1 writes, and outgoing C2
-        // indications - the last of which also drives (re)advertising synchronously, so that needs
-        // no future of its own. This keeps the `run` future (which rs-matter-stack bump-allocates)
-        // small.
+        // Dropped after the service, as its HCI pump carries the commands the service sends when
+        // dropped
         let mut host = pin!(Self::run_host(&ble, &self.ble_ctl));
 
-        // Dropped before `host`, whose HCI pump carries the commands it sends
-        let _stop = StopOnDrop {
-            ble: &ble,
-            context: self.context,
-        };
+        let mut service = NimbleBtpGattService::new(&ble, context);
+        let mut service_task = pin!(service.run(btp, service_name, service_adv_data));
 
-        select3(
-            &mut host,
-            self.process_incoming(btp),
-            self.process_outgoing(btp, &ble),
-        )
-        .coalesce()
-        .await
+        select(&mut service_task, &mut host).coalesce().await
     }
 
     /// Drive the NimBLE host over the BLE controller. Only ever returns an error.
@@ -426,6 +652,145 @@ where
             .expect_err("The NimBLE host cannot complete successfully");
 
         Err(to_matter_err_ble(err))
+    }
+}
+
+impl<R, C> GattPeripheral for NimbleBtpGattPeripheral<'_, R, C>
+where
+    R: Rng + Copy,
+    C: Controller,
+{
+    async fn run(
+        &mut self,
+        btp: &Btp,
+        service_name: &str,
+        adv_data: &AdvData,
+    ) -> Result<(), Error> {
+        NimbleBtpGattPeripheral::run(self, btp, service_name, adv_data)
+            .await
+            .map_err(|_| {
+                error!("Running NimbleBtpGattPeripheral failed");
+                ErrorCode::BtpError
+            })?;
+
+        Ok(())
+    }
+}
+
+/// A GATT peripheral implementation for the BTP protocol in `rs-matter`, over a `nimble-rs` `Ble`
+/// host which the user builds and runs, e.g. to use the central role of the same BLE controller
+/// too. Implements the `GattPeripheral` trait.
+///
+/// The user sets up the host for it:
+/// - The host has a static GATT service table with the Matter BTP service: `BTP_SERVICES`, or a
+///   `gatt_services!` table of the user with a primary `BTP_SERVICE_UUID` service of
+///   `BTP_C1_UUID` (`Write`), `BTP_C2_UUID` (`Indicate`) and `BTP_C3_UUID` (`Read`).
+/// - The host, GAP and GATT server hooks are subscribed before `Ble::run`, and they pass every
+///   event to `on_host_event`, `on_gap_event` and `on_gatts_event` of the context of the service
+///   first. They handle only the events which those give back.
+/// - The host has room for one connection more than the user's own ones (the `max-connections-*`
+///   features of `nimble-rs`).
+/// - The user does not advertise, as the service does.
+///
+/// The Matter stack gets it in a `PreexistingGatt`.
+///
+/// ```ignore
+/// gatt_services!(SERVICES {
+///     primary(BTP_SERVICE_UUID) {
+///         chr(BTP_C1_UUID, Write);
+///         chr(BTP_C2_UUID, Indicate);
+///         chr(BTP_C3_UUID, Read);
+///     }
+///     primary(MY_SERVICE_UUID) { /* own characteristics */ }
+/// });
+///
+/// let context: &'static NimbleBtpGattContext = ...;
+///
+/// // Declared before the host, as it borrows them
+/// let on_host = move |e| {
+///     context.on_host_event(e);
+///     my_host(e)
+/// };
+/// let on_gap = move |e: GapEvent<'_>| match context.on_gap_event(e) {
+///     Ok(rc) => rc,
+///     Err(e) => my_gap(e),
+/// };
+/// let on_gatts = move |e: GattsEvent<'_>| match context.on_gatts_event(e) {
+///     Ok(rc) => rc,
+///     Err(e) => my_gatts(e),
+/// };
+///
+/// let ble = Ble::new_with_services(&SERVICES)?;
+/// ble.host_subscribe(&on_host);
+/// ble.gap_subscribe(&on_gap);
+/// ble.gatts_subscribe(&on_gatts);
+///
+/// let service = NimbleBtpGattService::new(&ble, context);
+/// // `ble.run(controller)` runs next to the Matter stack, which runs `service` as its
+/// // `GattPeripheral`
+/// ```
+pub struct NimbleBtpGattService<'a, const N: usize> {
+    ble: &'a Ble<'a, &'static GattServices<N>>,
+    context: &'a NimbleBtpGattContext,
+}
+
+impl<'a, const N: usize> NimbleBtpGattService<'a, N> {
+    /// Create a new instance.
+    pub const fn new(
+        ble: &'a Ble<'a, &'static GattServices<N>>,
+        context: &'a NimbleBtpGattContext,
+    ) -> Self {
+        Self { ble, context }
+    }
+
+    /// Run the GATT service: advertise, serve the peer which connects, and advertise again once
+    /// it is gone.
+    pub async fn run(
+        &mut self,
+        btp: &Btp,
+        service_name: &str,
+        service_adv_data: &AdvData,
+    ) -> Result<(), Error> {
+        let context = self.context;
+
+        context.reset();
+
+        context.state.lock(|state| {
+            let mut state = state.borrow_mut();
+
+            for byte in service_adv_data.iter() {
+                state
+                    .adv_data
+                    .push(byte)
+                    .map_err(|_| Error::new(ErrorCode::NoSpace))?;
+            }
+
+            Ok::<_, Error>(())
+        })?;
+
+        self.ble
+            .set_device_name(service_name)
+            .map_err(to_matter_err_ble)?;
+
+        info!("BTP service started, device name set to `{}`", service_name);
+
+        // A host which is in sync already reports no `Sync` event
+        if self.ble.synced() {
+            context.state.lock(|s| s.borrow_mut().need_advertise = true);
+        }
+
+        // Dropped first, while the host runs still: its HCI pump carries the commands this sends
+        let _stop = StopOnDrop {
+            ble: self.ble,
+            context,
+        };
+
+        // Two concurrent pumps: incoming C1 writes, and outgoing C2 indications - the latter of
+        // which also drives (re)advertising synchronously, so that needs no future of its own.
+        // This keeps the `run` future (which rs-matter-stack bump-allocates) small.
+        select(self.process_incoming(btp), self.process_outgoing(btp))
+            .coalesce()
+            .await
     }
 
     /// Process incoming writes on characteristic `C1` from a remote peer.
@@ -463,7 +828,7 @@ where
     }
 
     /// Indicate new data on characteristic `C2` to a remote peer, and drive (re)advertising.
-    async fn process_outgoing(&self, btp: &Btp, ble: &Ble<'_, Services>) -> Result<(), Error> {
+    async fn process_outgoing(&self, btp: &Btp) -> Result<(), Error> {
         loop {
             // (Re)advertise if the host-sync / disconnect hooks requested it. Synchronous, so it
             // adds no state to this future.
@@ -472,7 +837,7 @@ where
                 .state
                 .lock(|s| core::mem::take(&mut s.borrow_mut().need_advertise))
             {
-                if let Err(e) = self.advertise(ble) {
+                if let Err(e) = self.advertise() {
                     error!("Cannot start advertising: {:?}", debug2format!(e));
                 }
             }
@@ -495,7 +860,7 @@ where
                     return Ok(false);
                 }
 
-                let c2_handle = state.c2_val_handle;
+                let c2_handle = self.context.handles().c2;
                 if c2_handle == 0 {
                     return Ok(false);
                 }
@@ -514,7 +879,10 @@ where
                 // called in place - no copy of `out_data` out of the borrow, no bigger future.
                 self.context.set_out_nack(true);
 
-                match ble.indicate(conn_handle, c2_handle, &state.out_data[..len]) {
+                match self
+                    .ble
+                    .indicate(conn_handle, c2_handle, &state.out_data[..len])
+                {
                     Ok(()) => {
                         trace!("Indicated {} bytes", len);
                         Ok(true)
@@ -541,7 +909,9 @@ where
 
     /// Configure and (re)start connectable, undirected advertising. Synchronous - deliberately not a
     /// separate async task, so the bump-allocated `run` future stays small.
-    fn advertise(&self, ble: &Ble<'_, Services>) -> Result<(), Error> {
+    fn advertise(&self) -> Result<(), Error> {
+        let ble = self.ble;
+
         // Infers (and, if need be, generates) the identity address to advertise with: the
         // controller's public address where it has one, a random static one otherwise.
         let (_, own_addr_type) = ble.address().map_err(to_matter_err_ble)?;
@@ -564,27 +934,27 @@ where
         ble.adv_start(own_addr_type, &params)
             .map_err(to_matter_err_ble)?;
 
+        self.context
+            .state
+            .lock(|s| s.borrow_mut().advertising = true);
+
         info!("Advertising started");
 
         Ok(())
     }
 }
 
-impl<R, C> GattPeripheral for NimbleBtpGattPeripheral<'_, R, C>
-where
-    R: Rng + Copy,
-    C: Controller,
-{
+impl<const N: usize> GattPeripheral for NimbleBtpGattService<'_, N> {
     async fn run(
         &mut self,
         btp: &Btp,
         service_name: &str,
         adv_data: &AdvData,
     ) -> Result<(), Error> {
-        NimbleBtpGattPeripheral::run(self, btp, service_name, adv_data)
+        NimbleBtpGattService::run(self, btp, service_name, adv_data)
             .await
             .map_err(|_| {
-                error!("Running NimbleBtpGattPeripheral failed");
+                error!("Running NimbleBtpGattService failed");
                 ErrorCode::BtpError
             })?;
 
@@ -597,17 +967,22 @@ where
 ///
 /// Dropping the `Ble` host tells the controller nothing, so a controller that outlives `run` (see
 /// `ControllerGattPeripheral`) would go on advertising, or keep the link, with no host behind it.
-struct StopOnDrop<'r, 'd> {
-    ble: &'r Ble<'d, Services>,
+struct StopOnDrop<'r, S> {
+    ble: &'r Ble<'r, S>,
     context: &'r NimbleBtpGattContext,
 }
 
-impl Drop for StopOnDrop<'_, '_> {
+impl<S> Drop for StopOnDrop<'_, S> {
     fn drop(&mut self) {
         // Fails with `BLE_HS_EALREADY` when not advertising
         if self.ble.adv_stop().is_ok() {
             info!("Advertising stopped");
         }
+
+        // So that a connection of the user is not taken for one of the service
+        self.context
+            .state
+            .lock(|s| s.borrow_mut().advertising = false);
 
         if let Some(conn_handle) = self.context.conn_handle() {
             // SAFETY: a plain NimBLE host call, like the ones `nimble-rs` wraps
@@ -616,198 +991,6 @@ impl Drop for StopOnDrop<'_, '_> {
             }
         }
     }
-}
-
-/// Host lifecycle: advertise once in sync, and again after every stack reset.
-fn on_host_event(event: HostEvent) {
-    if matches!(event, HostEvent::Sync) {
-        if let Some(context) = context() {
-            context.state.lock(|s| s.borrow_mut().need_advertise = true);
-            context.notify_process_outgoing.signal(());
-        }
-    }
-}
-
-/// GAP: connection lifecycle. (`Subscribe` / `NotifyComplete` are demuxed to the GATTS hook.)
-fn on_gap_event(event: GapEvent<'_>) -> i32 {
-    let Some(context) = context() else {
-        return 0;
-    };
-
-    match event {
-        GapEvent::Connect {
-            conn_handle,
-            status,
-        } => {
-            if status.is_err() {
-                warn!("BLE connection failed: {:?}", debug2format!(status));
-                // The attempt failed, so we have to advertise again.
-                context.state.lock(|s| s.borrow_mut().need_advertise = true);
-                context.notify_process_outgoing.signal(());
-                return 0;
-            }
-
-            let peer = conn_find(conn_handle)
-                .map(|desc| BtAddr(desc.peer_addr().val()))
-                .unwrap_or(BtAddr([0; 6]));
-            let mtu = att_mtu(conn_handle).ok();
-
-            context.state.lock(|state| {
-                let mut state = state.borrow_mut();
-
-                state.conn_gen = state.conn_gen.wrapping_add(1);
-                state.in_data.clear();
-                state.out_data.clear();
-                state.connection = Some(Connection {
-                    peer,
-                    conn_handle,
-                    subscribed: false,
-                    mtu,
-                });
-            });
-
-            context.set_out_nack(false);
-
-            info!("BLE connected, handle: {}", conn_handle);
-
-            context.notify_process_incoming.signal(());
-        }
-        GapEvent::Disconnect { reason, .. } => {
-            context.state.lock(|state| {
-                let mut state = state.borrow_mut();
-
-                state.connection = None;
-                state.in_data.clear();
-                state.out_data.clear();
-                // Nobody is connected anymore, so become discoverable again.
-                state.need_advertise = true;
-            });
-
-            context.set_out_nack(false);
-
-            info!("BLE disconnected, reason: {:?}", debug2format!(reason));
-
-            context.notify_process_incoming.signal(());
-            context.notify_process_outgoing.signal(());
-        }
-        GapEvent::Mtu { conn_handle, value } => {
-            context.state.lock(|state| {
-                let mut state = state.borrow_mut();
-
-                if let Some(conn) = state.connection.as_mut() {
-                    if conn.conn_handle == conn_handle {
-                        conn.mtu = Some(value);
-                    }
-                }
-            });
-
-            trace!("MTU negotiated: {}", value);
-        }
-        _ => {}
-    }
-
-    0
-}
-
-/// GATT server: learn the `C2` handle, ingest `C1` writes, answer `C3` reads (empty), and
-/// track `C2` subscriptions and indication completions.
-fn on_gatts_event(event: GattsEvent<'_>) -> u8 {
-    let Some(context) = context() else {
-        return 0;
-    };
-
-    match event {
-        GattsEvent::Register(reg) => {
-            if let BleGattRegister::Characteristic {
-                uuid, val_handle, ..
-            } = reg
-            {
-                if uuid == C2_UUID {
-                    context
-                        .state
-                        .lock(|state| state.borrow_mut().c2_val_handle = val_handle);
-                }
-            }
-        }
-        // A `C1` write carries an incoming BTP packet.
-        GattsEvent::Write { data, .. } => {
-            let result = context.state.lock(|state| {
-                let mut state = state.borrow_mut();
-
-                if !state.in_data.is_empty() {
-                    // The previous write has not been processed yet.
-                    return Err(());
-                }
-
-                state.in_data.resize_default(MAX_MTU_SIZE).map_err(|_| ())?;
-
-                let len = data.read(&mut state.in_data).map_err(|_| ())?;
-                state.in_data.truncate(len);
-
-                Ok(())
-            });
-
-            if result.is_err() {
-                return BLE_ATT_ERR_INSUFFICIENT_RES;
-            }
-
-            context.notify_process_incoming.signal(());
-        }
-        // A `C3` read: answered with an empty payload (no additional commissioning data).
-        GattsEvent::Read { .. } => {}
-        // A `C2` subscription change: gate outgoing indications on it. Teardown and bond
-        // restore report the resulting state too, so `cur_indicate` is all we need.
-        GattsEvent::SubscriptionChanged {
-            conn_handle,
-            attr_handle,
-            cur_indicate,
-            ..
-        } => {
-            let ours = context.state.lock(|state| {
-                let mut state = state.borrow_mut();
-
-                if state.c2_val_handle != attr_handle {
-                    return false;
-                }
-
-                if let Some(conn) = state.connection.as_mut() {
-                    if conn.conn_handle == conn_handle {
-                        conn.subscribed = cur_indicate;
-                    }
-                }
-
-                true
-            });
-
-            if ours {
-                info!(
-                    "Peer {} to `C2`",
-                    if cur_indicate {
-                        "subscribed"
-                    } else {
-                        "unsubscribed"
-                    }
-                );
-
-                context.notify_process_outgoing.signal(());
-            }
-        }
-        // An indication completed (peer confirmed, or it failed); the next one may go out.
-        GattsEvent::NotifyComplete {
-            indication, status, ..
-        } => {
-            if indication && (status == BLE_HS_EDONE || status != 0) {
-                // `out_nack` lives *outside* `state`, so this can run re-entrantly from inside
-                // `ble.indicate()` (which is called while `process_outgoing` holds
-                // `state.borrow_mut()`) without re-borrowing `state`.
-                context.set_out_nack(false);
-
-                context.notify_process_outgoing.signal(());
-            }
-        }
-    }
-
-    0
 }
 
 fn to_matter_err_ble(e: BleError) -> Error {

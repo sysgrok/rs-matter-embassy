@@ -90,7 +90,7 @@ rs-matter-embassy = { path = "../../rs-matter-embassy", default-features = false
 
 # Wireless examples
 bt-hci = { version = "0.10", default-features = false, features = ["defmt"] }
-cyw43 = { version = "0.7", features = ["firmware-logs", "defmt", "bluetooth"] }
+cyw43 = { version = "0.7", features = ["defmt", "bluetooth"] }
 cyw43-pio = "0.10"
 
 # W5500 Ethernet examples

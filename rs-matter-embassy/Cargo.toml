@@ -369,7 +369,7 @@ esp-hal = { version = "~1.2", optional = true, features = ["unstable"] }
 esp-alloc = { version = "0.11", optional = true, default-features = false, features = ["internal-heap-stats"] }
 
 # Only necessary when `rs-matter-embassy` is providing extra-sugar for the RPi Pico W MCU
-cyw43 = { version = "0.7", optional = true, features = ["firmware-logs", "bluetooth"] }
+cyw43 = { version = "0.7", optional = true, features = ["bluetooth"] }
 cyw43-pio = { version = "0.10", optional = true }
 embassy-rp = { version = "0.10", optional = true, features = ["unstable-pac"] }
 embassy-net-driver-channel = { version = "0.5", optional = true }
@@ -385,3 +385,5 @@ nrf-802154 = { version = "0.2", default-features = false, optional = true }
 [dev-dependencies]
 # A time driver for the host tests of `embassy-net`
 embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
+# A critical section for the host tests of `trouble-host`
+critical-section = { version = "1", features = ["std"] }

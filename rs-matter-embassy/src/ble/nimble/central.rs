@@ -31,7 +31,9 @@ use rs_matter::utils::storage::Vec;
 use rs_matter::utils::sync::blocking::Mutex;
 use rs_matter::utils::sync::Signal;
 
-use super::{to_matter_err_ble, Controller, C1_UUID, C2_UUID, MAX_MTU_SIZE, SVC_UUID};
+use super::{
+    to_matter_err_ble, Controller, BTP_C1_UUID, BTP_C2_UUID, BTP_SERVICE_UUID, MAX_MTU_SIZE,
+};
 use crate::ble::ControllerRef;
 
 /// The peer address type to connect with. Commissionable ESP devices advertise with a public
@@ -473,7 +475,7 @@ fn on_gattc_event(event: GattcEvent<'_>) {
         // Service discovery: collect the Matter service range, signal on completion.
         GattcEvent::Service { service, .. } => match service {
             Some(service) => {
-                if service.uuid == SVC_UUID {
+                if service.uuid == BTP_SERVICE_UUID {
                     context.state.lock(|s| {
                         s.borrow_mut().matter_range =
                             Some((service.start_handle, service.end_handle));
@@ -489,9 +491,9 @@ fn on_gattc_event(event: GattcEvent<'_>) {
         GattcEvent::Characteristic { chr, .. } => match chr {
             Some(chr) => context.state.lock(|s| {
                 let mut s = s.borrow_mut();
-                if chr.uuid == C1_UUID {
+                if chr.uuid == BTP_C1_UUID {
                     s.c1_val = Some(chr.val_handle);
-                } else if chr.uuid == C2_UUID {
+                } else if chr.uuid == BTP_C2_UUID {
                     s.c2_val = Some(chr.val_handle);
                 }
             }),

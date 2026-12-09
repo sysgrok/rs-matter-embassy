@@ -137,7 +137,7 @@ jobs:
       - name: Build | Compile
         run: cargo build ${{ matrix.build }}
 
-      # The tests are backend-independent; they run on the default (`trouble`) leg.
+      # Most of the tests are backend-independent; they run on the default (`trouble`) leg.
       # `embassy-net` turns on the tests of its UDP sockets; `large-buffers-*` adds the TCP ones;
       # `esp-nvs` those of `EspNvsKvBlobStore`.
       - name: Build | Clippy - tests
@@ -155,6 +155,15 @@ jobs:
       - name: Test (large-buffers)
         if: matrix.backend == 'trouble'
         run: cargo test --features embassy-net,large-buffers-4096
+
+      # Those of the BLE backend
+      - name: Build | Clippy - tests (nimble)
+        if: matrix.backend == 'nimble'
+        run: cargo clippy --tests ${{ matrix.build }} --no-deps -- -Dwarnings
+
+      - name: Test (nimble)
+        if: matrix.backend == 'nimble'
+        run: cargo test ${{ matrix.build }}
 
   # One job per (example set x BLE host backend). Previously all of this ran
   # sequentially in a single job; the split is what keeps the wall clock flat

@@ -167,3 +167,76 @@ where
         peripheral.run(btp, service_name, service_adv).await
     }
 }
+
+/// The BLE part of `PreexistingWifiRadio` and `PreexistingThreadRadio`: a BLE controller, over
+/// which the stack runs its own BTP GATT peripheral while it commissions over BLE, or a GATT
+/// peripheral of the user in a [`PreexistingGatt`].
+///
+/// Implemented for every BLE controller and for `PreexistingGatt` only.
+pub trait PreexistingBle: preexisting::PreexistingGattSource {}
+
+impl<C> PreexistingBle for C where C: Controller {}
+
+impl<G> PreexistingBle for PreexistingGatt<G> where G: GattPeripheral {}
+
+/// How the radios get the GATT peripheral of a [`PreexistingBle`]. Private, so that only BLE
+/// controllers and `PreexistingGatt` implement `PreexistingBle`.
+pub(crate) mod preexisting {
+    use crate::ble::{BtpGattContext, Controller};
+    use crate::matter::crypto::Rng;
+    use crate::stack::ble::GattPeripheral;
+
+    use super::{ControllerGattPeripheral, PreexistingGatt};
+
+    pub trait PreexistingGattSource {
+        /// The GATT peripheral, with the random number generator for the BLE address and the
+        /// context of the stack, which only the GATT peripheral of the stack uses.
+        fn gatt<'a, R>(
+            &'a mut self,
+            rand: Option<R>,
+            context: &'a BtpGattContext,
+        ) -> impl GattPeripheral + 'a
+        where
+            R: Rng + Copy + 'a;
+    }
+
+    impl<C> PreexistingGattSource for C
+    where
+        C: Controller,
+    {
+        fn gatt<'a, R>(
+            &'a mut self,
+            rand: Option<R>,
+            context: &'a BtpGattContext,
+        ) -> impl GattPeripheral + 'a
+        where
+            R: Rng + Copy + 'a,
+        {
+            ControllerGattPeripheral::new(self, rand, context)
+        }
+    }
+
+    impl<G> PreexistingGattSource for PreexistingGatt<G>
+    where
+        G: GattPeripheral,
+    {
+        fn gatt<'a, R>(
+            &'a mut self,
+            _rand: Option<R>,
+            _context: &'a BtpGattContext,
+        ) -> impl GattPeripheral + 'a
+        where
+            R: Rng + Copy + 'a,
+        {
+            &mut self.0
+        }
+    }
+}
+
+/// A GATT peripheral of the user as the BLE part of `PreexistingWifiRadio` or
+/// `PreexistingThreadRadio`, e.g. `TroubleBtpGattService` or `NimbleBtpGattService` over a BLE
+/// host which the user builds, to use the central role of the same BLE controller too.
+///
+/// The stack then runs the GATT peripheral while it commissions over BLE. The context of the BLE
+/// peripheral of the stack and the random BLE address setting of the stack go unused.
+pub struct PreexistingGatt<G>(pub G);

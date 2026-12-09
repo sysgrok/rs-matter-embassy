@@ -10,6 +10,11 @@
 //! backend drives, so the rest of the crate does not care which one is in use.
 //!
 //! The two backends are mutually exclusive, as both would otherwise claim the one BLE controller.
+//!
+//! To use the central role of the same BLE controller too, the user builds the host and runs the
+//! BTP service over it: `TroubleBtpGattService` over a `trouble-host` stack, or
+//! `NimbleBtpGattService` over a `nimble-rs` host, whose context the user also passes the events
+//! of the host to.
 
 use core::future::Future;
 

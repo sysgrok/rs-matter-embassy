@@ -8,7 +8,7 @@ use openthread::{OtOptions, OtTcpResources};
 use rs_matter::dm::clusters::icd_mgmt::{Icd, IcdNetParams};
 use rs_matter::persist::KvBlobStoreAccess;
 
-use crate::ble::{BtpGattContext, Controller};
+use crate::ble::BtpGattContext;
 use crate::matter::crypto::{CryptoRng, Rng};
 use crate::matter::dm::networks::wireless::ThreadNetworks;
 use crate::matter::error::Error;
@@ -29,7 +29,7 @@ use crate::stack::wireless::{
 };
 use crate::stack::MatterStack;
 
-use super::{ControllerGattPeripheral, EmbassyGatt};
+use super::{EmbassyGatt, PreexistingBle};
 
 #[cfg(feature = "esp-thread")]
 pub mod esp_thread;
@@ -60,12 +60,17 @@ where
 {
 }
 
-/// The radio of a pre-existing, already created Thread radio and BLE controller,
-/// rather than one which creates them when the Matter stack needs them.
+/// The radio of a pre-existing, already created Thread radio and BLE controller or GATT
+/// peripheral (see [`PreexistingBle`]), rather than one which creates them when the Matter stack
+/// needs them.
 pub struct PreexistingThreadRadio<R, B>(R, B);
 
 impl<R, B> PreexistingThreadRadio<R, B> {
     /// Create a new instance of the `PreexistingThreadRadio` type.
+    ///
+    /// # Arguments
+    /// - `radio` - The 802.15.4 radio.
+    /// - `ble` - The BLE controller, or a GATT peripheral of the user in a `PreexistingGatt`.
     pub const fn new(radio: R, ble: B) -> Self {
         Self(radio, ble)
     }
@@ -93,7 +98,7 @@ where
 impl<R, B, K, C> ThreadCoexDriver for EmbassyThread<'_, PreexistingThreadRadio<R, B>, K, C>
 where
     R: Radio,
-    B: Controller,
+    B: PreexistingBle,
     K: KvBlobStoreAccess,
     C: CryptoRng + Copy,
 {
@@ -101,11 +106,10 @@ where
     where
         A: ThreadCoexTask,
     {
-        let gatt = ControllerGattPeripheral::new(
-            &self.radio.1,
-            self.runner.ble_rand(),
-            self.runner.ble_context(),
-        );
+        let gatt = self
+            .radio
+            .1
+            .gatt(self.runner.ble_rand(), self.runner.ble_context());
 
         self.runner.run_coex(&mut self.radio.0, gatt, task).await
     }
@@ -113,18 +117,18 @@ where
 
 impl<R, B, K, C> GattDriver for EmbassyThread<'_, PreexistingThreadRadio<R, B>, K, C>
 where
-    B: Controller,
+    B: PreexistingBle,
     C: Rng + Copy,
 {
     async fn run<A>(&mut self, mut task: A) -> Result<(), Error>
     where
         A: GattTask,
     {
-        task.run(ControllerGattPeripheral::new(
-            &self.radio.1,
-            self.runner.ble_rand(),
-            self.runner.ble_context(),
-        ))
+        task.run(
+            self.radio
+                .1
+                .gatt(self.runner.ble_rand(), self.runner.ble_context()),
+        )
         .await
     }
 }

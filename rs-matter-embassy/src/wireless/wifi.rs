@@ -1,7 +1,7 @@
 use core::marker::PhantomData;
 use core::pin::pin;
 
-use crate::ble::{BtpGattContext, Controller};
+use crate::ble::BtpGattContext;
 use embassy_net::driver::Driver;
 use embassy_net::Pool;
 
@@ -25,7 +25,7 @@ use crate::stack::wireless::{
 };
 use crate::stack::MatterStack;
 
-use super::{ControllerGattPeripheral, EmbassyGatt};
+use super::{EmbassyGatt, PreexistingBle};
 
 #[cfg(feature = "esp")]
 pub mod esp_wifi;
@@ -56,14 +56,20 @@ where
 {
 }
 
-/// The radio of a pre-existing, already created Wifi driver, network controller and BLE controller,
-/// rather than one which creates them when the Matter stack needs them.
+/// The radio of a pre-existing, already created Wifi driver, network controller and BLE controller
+/// or GATT peripheral (see [`PreexistingBle`]), rather than one which creates them when the Matter
+/// stack needs them.
 pub struct PreexistingWifiRadio<D, C, B>(D, C, B);
 
 impl<D, C, B> PreexistingWifiRadio<D, C, B> {
     /// Create a new instance of the `PreexistingWifiRadio` type.
-    pub const fn new(enet_wifi_driver: D, net_ctl: C, ble_ctl: B) -> Self {
-        Self(enet_wifi_driver, net_ctl, ble_ctl)
+    ///
+    /// # Arguments
+    /// - `enet_wifi_driver` - The `embassy-net` driver of the Wifi interface.
+    /// - `net_ctl` - The network controller of the Wifi interface.
+    /// - `ble` - The BLE controller, or a GATT peripheral of the user in a `PreexistingGatt`.
+    pub const fn new(enet_wifi_driver: D, net_ctl: C, ble: B) -> Self {
+        Self(enet_wifi_driver, net_ctl, ble)
     }
 }
 
@@ -95,7 +101,7 @@ impl<D, C, B, R, P> WifiCoexDriver for EmbassyWifi<'_, PreexistingWifiRadio<D, C
 where
     D: Driver,
     C: NetCtl + NetChangeNotif + WirelessDiag + WifiDiag,
-    B: Controller,
+    B: PreexistingBle,
     R: Rng + Copy,
     P: Pool,
 {
@@ -103,11 +109,10 @@ where
     where
         A: WifiCoexTask,
     {
-        let gatt = ControllerGattPeripheral::new(
-            &self.radio.2,
-            self.runner.ble_rand(),
-            self.runner.ble_context(),
-        );
+        let gatt = self
+            .radio
+            .2
+            .gatt(self.runner.ble_rand(), self.runner.ble_context());
 
         self.runner
             .run_coex(&mut self.radio.0, &self.radio.1, gatt, task)
@@ -117,7 +122,7 @@ where
 
 impl<D, C, B, R, P> GattDriver for EmbassyWifi<'_, PreexistingWifiRadio<D, C, B>, R, P>
 where
-    B: Controller,
+    B: PreexistingBle,
     R: Rng + Copy,
     P: Pool,
 {
@@ -125,11 +130,11 @@ where
     where
         A: GattTask,
     {
-        task.run(ControllerGattPeripheral::new(
-            &self.radio.2,
-            self.runner.ble_rand(),
-            self.runner.ble_context(),
-        ))
+        task.run(
+            self.radio
+                .2
+                .gatt(self.runner.ble_rand(), self.runner.ble_context()),
+        )
         .await
     }
 }

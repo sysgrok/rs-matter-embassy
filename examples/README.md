@@ -105,6 +105,10 @@ Flashing needs `espflash` (`cargo install espflash`).
 `light_eth` reads the Wifi credentials at build time, so `WIFI_SSID` and `WIFI_PASS` have to be set for every
 Wifi build, even if you only flash `light_wifi`.
 
+`light_wifi_ble_central` is `light_wifi` with a BLE stack of the application, which scans for BLE advertisements
+while Matter commissions over the same stack, and with a user task that uses the `embassy-net` stack of the
+operational network directly. It needs the `trouble` feature (the default).
+
 The Thread examples (`light_thread`, `light_thread_coex`, `light_eth2`, `trv_battery_thread` and
 `temp_sensor_battery_thread`) need an esp32c6 or esp32h2. `light_eth2` reads the Thread dataset at build time,
 so `THREAD_DATASET` has to be set for every Thread build. `trv_battery_thread` also needs the `case-resumption`

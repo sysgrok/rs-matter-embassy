@@ -1,12 +1,14 @@
 //! BLE: `TroubleBtpGattPeripheral` - an implementation of the `GattPeripheral` trait from
 //! `rs-matter`, on top of the pure-Rust `trouble-host` BLE stack.
+//!
+//! `TroubleBtpGattService` is the same, but over a `trouble-host` stack which the user builds,
+//! e.g. to use the central role of the same BLE controller too.
 
 #![allow(clippy::useless_conversion)] // https://github.com/embassy-rs/trouble/issues/248
 #![allow(clippy::needless_borrows_for_generic_args)] // In latest trouble-host: ^^^^^^^^ help: change this to: `External`
 
 use core::cell::Cell;
 use core::fmt::Debug;
-use core::mem::MaybeUninit;
 use core::ops::Deref;
 use core::pin::pin;
 
@@ -18,7 +20,7 @@ use rs_matter::transport::network::btp::{
 };
 use rs_matter::transport::network::BtAddr;
 use rs_matter::utils::futures::{select, Coalesce};
-use rs_matter::utils::init::{init, Init};
+use rs_matter::utils::init::{init, init_from_closure, Init};
 use rs_matter::utils::storage::Vec;
 use rs_matter::utils::sync::blocking::Mutex;
 use rs_matter::utils::sync::{IfMutex, Notification};
@@ -64,35 +66,12 @@ struct MatterService {
     c2: External,
 }
 
-struct TroubleBtpResources {
-    resources: GPHostResources,
-    ind_buf: Vec<u8, MAX_MTU_SIZE>,
-}
-
-impl TroubleBtpResources {
-    const fn new() -> Self {
-        Self {
-            resources: GPHostResources::new(),
-            ind_buf: Vec::new(),
-        }
-    }
-
-    fn init() -> impl Init<Self> {
-        init!(Self {
-            // Note: below will break if `HostResources` stops being a bunch of `MaybeUninit`s
-            resources: unsafe { MaybeUninit::<GPHostResources>::uninit().assume_init() },
-            ind_buf <- Vec::init(),
-        })
-    }
-}
-
 /// The state of the `TroubleBtpGattPeripheral` struct.
 /// Isolated as a separate struct to allow for `const fn` construction
 /// and static allocation.
 pub struct TroubleBtpGattContext {
-    resources: IfMutex<TroubleBtpResources>,
-    /// The handle of the connection to the peer, while there is one
-    conn_handle: Mutex<Cell<Option<u16>>>,
+    resources: IfMutex<GPHostResources>,
+    service: TroubleBtpGattServiceContext,
 }
 
 impl TroubleBtpGattContext {
@@ -101,27 +80,24 @@ impl TroubleBtpGattContext {
     #[inline(always)]
     pub const fn new() -> Self {
         Self {
-            resources: IfMutex::new(TroubleBtpResources::new()),
-            conn_handle: Mutex::new(Cell::new(None)),
+            resources: IfMutex::new(GPHostResources::new()),
+            service: TroubleBtpGattServiceContext::new(),
         }
     }
 
     /// Return an in-place initializer for the type.
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            resources <- IfMutex::init(TroubleBtpResources::init()),
-            conn_handle: Mutex::new(Cell::new(None)),
+            // SAFETY: `HostResources` is a bunch of `MaybeUninit`s, so it needs no initialization
+            resources <- IfMutex::init(unsafe { init_from_closure(|_| Ok(())) }),
+            service <- TroubleBtpGattServiceContext::init(),
         })
     }
 
     /// The handle of the connection to the peer, while there is one.
     #[allow(dead_code)]
     pub(crate) fn conn_handle(&self) -> Option<u16> {
-        self.conn_handle.lock(Cell::get)
-    }
-
-    fn set_conn_handle(&self, conn_handle: Option<u16>) {
-        self.conn_handle.lock(|cell| cell.set(conn_handle));
+        self.service.conn_handle()
     }
 
     // pub(crate) fn reset(&self) -> Result<(), ()> {
@@ -139,6 +115,47 @@ impl Default for TroubleBtpGattContext {
     // TODO
     #[allow(clippy::large_stack_frames)]
     #[inline(always)]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The state of the `TroubleBtpGattService` struct.
+/// Isolated as a separate struct to allow for `const fn` construction
+/// and static allocation.
+pub struct TroubleBtpGattServiceContext {
+    ind_buf: IfMutex<Vec<u8, MAX_MTU_SIZE>>,
+    /// The handle of the connection to the peer, while there is one
+    conn_handle: Mutex<Cell<Option<u16>>>,
+}
+
+impl TroubleBtpGattServiceContext {
+    /// Create a new instance.
+    pub const fn new() -> Self {
+        Self {
+            ind_buf: IfMutex::new(Vec::new()),
+            conn_handle: Mutex::new(Cell::new(None)),
+        }
+    }
+
+    /// Return an in-place initializer for the type.
+    pub fn init() -> impl Init<Self> {
+        init!(Self {
+            ind_buf <- IfMutex::init(Vec::init()),
+            conn_handle: Mutex::new(Cell::new(None)),
+        })
+    }
+
+    fn conn_handle(&self) -> Option<u16> {
+        self.conn_handle.lock(Cell::get)
+    }
+
+    fn set_conn_handle(&self, conn_handle: Option<u16>) {
+        self.conn_handle.lock(|cell| cell.set(conn_handle));
+    }
+}
+
+impl Default for TroubleBtpGattServiceContext {
     fn default() -> Self {
         Self::new()
     }
@@ -182,24 +199,13 @@ where
         service_name: &str,
         service_adv_data: &AdvData,
     ) -> Result<(), Error> {
-        info!("Starting advertising and GATT service");
-
         let context = self.context;
 
-        // The host resets the controller first, so no handle from an earlier run is valid
-        context.set_conn_handle(None);
-
         let mut resources = context.resources.lock().await;
-        let resources = &mut *resources;
-
-        unwrap!(resources.ind_buf.resize_default(MAX_MTU_SIZE));
-
-        let ind_buf = &mut resources.ind_buf;
-        let resources = &mut resources.resources;
 
         let controller = ControllerRef::new(&self.ble_ctl);
 
-        let stack = trouble_host::new(controller, resources);
+        let stack = trouble_host::new(controller, &mut resources);
 
         let stack = if let Some(mut rand) = self.rand {
             // Generate a valid BLE Static Random Address
@@ -227,14 +233,7 @@ where
         let stack = stack.build();
 
         let runner = stack.runner();
-        let mut peripheral = stack.peripheral();
-
-        let server = unwrap!(Server::new_with_config(GapConfig::Peripheral(
-            PeripheralConfig {
-                name: "TrouBLE",                                             // TODO
-                appearance: &appearance::power_device::GENERIC_POWER_DEVICE, // TODO
-            }
-        )));
+        let mut service = TroubleBtpGattService::new(stack.peripheral(), &context.service);
 
         // TODO: The `rs-matter` stack stops BLE by dropping this future when a commissioning window
         // closes. The advertiser and the connection then only queue their stop and disconnect
@@ -243,19 +242,9 @@ where
         // advertising until the next `run` resets it. A fix needs `GattPeripheral::run` to be told
         // to stop and then awaited, instead of dropped.
         let mut ble_task = pin!(Self::run_ble(runner));
-        let mut peripheral_task = pin!(Self::run_peripheral(
-            btp,
-            service_name,
-            service_adv_data,
-            &server,
-            &mut peripheral,
-            ind_buf,
-            context,
-        ));
+        let mut service_task = pin!(service.run(btp, service_name, service_adv_data));
 
-        select(&mut ble_task, &mut peripheral_task)
-            .coalesce()
-            .await?;
+        select(&mut ble_task, &mut service_task).coalesce().await?;
 
         Ok(())
     }
@@ -267,18 +256,93 @@ where
             runner.run().await.map_err(to_matter_err)?;
         }
     }
+}
 
-    async fn run_peripheral(
+impl<R, C> GattPeripheral for TroubleBtpGattPeripheral<'_, R, C>
+where
+    R: Rng + Copy,
+    C: Controller,
+{
+    async fn run(
+        &mut self,
+        btp: &Btp,
+        service_name: &str,
+        adv_data: &AdvData,
+    ) -> Result<(), Error> {
+        TroubleBtpGattPeripheral::run(self, btp, service_name, adv_data)
+            .await
+            .map_err(|_| {
+                error!("Running TroubleBtpGattPeripheral failed");
+                ErrorCode::BtpError
+            })?;
+
+        Ok(())
+    }
+}
+
+/// A GATT peripheral implementation for the BTP protocol in `rs-matter`, over a `trouble-host`
+/// stack which the user builds and runs, e.g. to use the central role of the same BLE controller
+/// too. The stack has to use the default packet pool, and needs room for one connection more
+/// than the user's own ones. Implements the `GattPeripheral` trait.
+///
+/// The Matter stack gets it in a `PreexistingGatt`, as in the `light_wifi_ble_central` ESP example.
+pub struct TroubleBtpGattService<'a, C>
+where
+    C: Controller,
+{
+    peripheral: Peripheral<'a, C, DefaultPacketPool>,
+    context: &'a TroubleBtpGattServiceContext,
+}
+
+impl<'a, C> TroubleBtpGattService<'a, C>
+where
+    C: Controller,
+{
+    /// Create a new instance.
+    ///
+    /// # Arguments
+    /// - `peripheral` - the peripheral role of the stack (`Stack::peripheral`)
+    /// - `context` - the GATT service context
+    ///
+    /// The `Runner` of the stack has to run while the service runs.
+    pub const fn new(
+        peripheral: Peripheral<'a, C, DefaultPacketPool>,
+        context: &'a TroubleBtpGattServiceContext,
+    ) -> Self {
+        Self {
+            peripheral,
+            context,
+        }
+    }
+
+    /// Run the GATT service: advertise, serve the peer which connects, and advertise again once
+    /// it is gone.
+    pub async fn run(
+        &mut self,
         btp: &Btp,
         service_name: &str,
         service_adv_data: &AdvData,
-        server: &Server<'_>,
-        peripheral: &mut Peripheral<'_, impl Controller, DefaultPacketPool>,
-        ind_buf: &mut [u8],
-        context: &TroubleBtpGattContext,
     ) -> Result<(), Error> {
+        info!("Starting advertising and GATT service");
+
+        let context = self.context;
+
+        // No handle from an earlier run is valid any more
+        context.set_conn_handle(None);
+
+        let mut ind_buf = context.ind_buf.lock().await;
+
+        unwrap!(ind_buf.resize_default(MAX_MTU_SIZE));
+
+        let server = unwrap!(Server::new_with_config(GapConfig::Peripheral(
+            PeripheralConfig {
+                name: "TrouBLE",                                             // TODO
+                appearance: &appearance::power_device::GENERIC_POWER_DEVICE, // TODO
+            }
+        )));
+
         loop {
-            let conn = Self::advertise(service_name, service_adv_data, peripheral)
+            let conn = Self::advertise(service_name, service_adv_data, &mut self.peripheral)
                 .await
                 .map_err(to_matter_err)?;
 
@@ -292,8 +356,8 @@ where
 
             let ind_ack = Notification::new();
 
-            let events = Self::handle_events(server, &conn, &ind_ack, btp);
-            let indications = Self::handle_indications(server, &conn, ind_buf, &ind_ack, btp);
+            let events = Self::handle_events(&server, &conn, &ind_ack, btp);
+            let indications = Self::handle_indications(&server, &conn, &mut ind_buf, &ind_ack, btp);
 
             select(events, indications).coalesce().await?;
 
@@ -496,9 +560,8 @@ where
     }
 }
 
-impl<R, C> GattPeripheral for TroubleBtpGattPeripheral<'_, R, C>
+impl<C> GattPeripheral for TroubleBtpGattService<'_, C>
 where
-    R: Rng + Copy,
     C: Controller,
 {
     async fn run(
@@ -507,10 +570,10 @@ where
         service_name: &str,
         adv_data: &AdvData,
     ) -> Result<(), Error> {
-        TroubleBtpGattPeripheral::run(self, btp, service_name, adv_data)
+        TroubleBtpGattService::run(self, btp, service_name, adv_data)
             .await
             .map_err(|_| {
-                error!("Running TroubleBtpGattPeripheral failed");
+                error!("Running TroubleBtpGattService failed");
                 ErrorCode::BtpError
             })?;
 

@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [?.??.?] - ????-??-??
+* New: `TroubleBtpGattService`: the BTP GATT peripheral of the `trouble` backend over a `trouble-host` stack which the user builds, e.g. to use the central role of the same BLE controller too
+* New: `NimbleBtpGattService`: the same for the `nimble` backend, over a `nimble-rs` host which the user builds; the user passes the events of the host to its `NimbleBtpGattContext` first
+* New: `PreexistingWifiRadio` and `PreexistingThreadRadio` take a GATT peripheral of the user, in a `PreexistingGatt`, instead of a BLE controller, e.g. one of the two services above
+* New: `wireless::esp::create_wifi_controller`: the `esp-radio` Wi-Fi controller with the settings of `EspWifiRadio`, e.g. for a `PreexistingWifiRadio`
+* New: ESP example `light_wifi_ble_central`: a BLE central and a user task on the native `embassy-net` stack next to Matter
+* `cyw43` is no longer built with its `firmware-logs` feature; an application can enable it itself
 * New: over `embassy-net`, routes to the prefixes that routers advertise in Route Information Options, such as those of Thread networks behind border routers, which `embassy-net` ignores (`XARXA_ROUTE_COUNT=19` for the 16 Matter asks for)
   * Breaking: `create_enet_stack` returns an `EnetRunner`, which keeps them, rather than the `embassy-net` `Runner`
 * New: over `embassy-net`, the node also gets routable IPv6 addresses (ULA / GUA) with SLAAC, besides the link-local one, so that controllers in other subnets can reach it; room for the three Matter asks for needs `XARXA_IFACE_ADDR_COUNT=5` and `XARXA_SLAAC_PREFIX_COUNT=3` (see `create_enet_stack`)

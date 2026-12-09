@@ -15,6 +15,11 @@ required-features = ["wifi"]
 harness = false
 
 [[bin]]
+name = "light_wifi_ble_central"
+required-features = ["wifi", "trouble"]
+harness = false
+
+[[bin]]
 name = "light_eth"
 required-features = ["wifi"]
 harness = false
@@ -103,7 +108,7 @@ embassy-embedded-hal = { git = "https://github.com/embassy-rs/embassy" }
 
 [features]
 default = ["esp32c6", "trouble"]
-trouble = ["rs-matter-embassy/trouble"]
+trouble = ["rs-matter-embassy/trouble", "dep:trouble-host", "dep:bt-hci"]
 nimble = ["rs-matter-embassy/nimble"]
 esp32 = ["esp-rtos/esp32", "esp-hal/esp32", "esp-backtrace/esp32", "esp-println/esp32", "esp-radio/esp32", "esp-bootloader-esp-idf/esp32", "portable-atomic/critical-section", "wifi"]
 esp32c2 = ["esp-rtos/esp32c2", "esp-hal/esp32c2", "esp-backtrace/esp32c2", "esp-println/esp32c2", "esp-radio/esp32c2", "esp-bootloader-esp-idf/esp32c2", "portable-atomic/critical-section", "wifi"]
@@ -140,6 +145,9 @@ esp-bootloader-esp-idf = { version = "0.6", features = ["log-04", "unstable-hal"
 rs-matter-embassy = { path = "../../rs-matter-embassy", version = "0.1", default-features = false, features = ["esp", "log"] }
 tinyrlibc = { version = "0.5", default-features = false, features = ["memchr", "utoa", "strtoul"] }
 static_cell = "2"
+# The BLE host of the application in `light_wifi_ble_central`, with its central role
+trouble-host = { version = "0.8", optional = true, default-features = false, features = ["central", "scan", "peripheral", "gatt", "default-packet-pool"] }
+bt-hci = { version = "0.10", optional = true }
 # The IEEE 802.15.4 radio of the chip, for Thread: only for selecting the chip on it, which
 # `rs-matter-embassy` cannot do
 openthread-driver-esp = { version = "0.1", optional = true }
