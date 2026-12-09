@@ -10,11 +10,11 @@ runner = "probe-rs run --chip RP2040 --always-print-stacktrace --catch-reset --c
 [target.thumbv8m.main-none-eabihf]
 runner = "probe-rs run --chip RP235x --always-print-stacktrace --catch-reset --catch-hardfault"
 
-[unstable]
-#build-std-features = ["panic_immediate_abort"]
-
-# For host builds and STD targets
-build-std = ["core", "alloc"]
+# Nightly only: build `core` and `alloc` with this crate's profile instead of linking the
+# prebuilt ones, which may save flash. With it, adding "-Zunstable-options" and
+# "-Cpanic=immediate-abort" to the `rustflags` replaces the panic machinery with a plain abort.
+#[unstable]
+#build-std = ["core", "alloc"]
 
 [env]
 DEFMT_LOG="info"

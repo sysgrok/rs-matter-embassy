@@ -11,8 +11,11 @@ target = "thumbv7em-none-eabi"
 # (nRF54L15 for the nRF54L15)
 runner = "probe-rs run --chip nRF52840_xxAA --always-print-stacktrace --catch-reset --catch-hardfault"
 
-[unstable]
-build-std = ["core", "alloc"]
+# Nightly only: build `core` and `alloc` with this crate's profile instead of linking the
+# prebuilt ones, which may save flash. With it, adding "-Zunstable-options" and
+# "-Cpanic=immediate-abort" to the `rustflags` replaces the panic machinery with a plain abort.
+#[unstable]
+#build-std = ["core", "alloc"]
 
 [env]
 DEFMT_LOG="info"

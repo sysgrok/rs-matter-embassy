@@ -18,6 +18,8 @@ concurrency:
 
 env:
   rust_toolchain: nightly
+  # esp-hal needs Rust 1.100, which `espup` does not install by default yet
+  rust_toolchain_xtensa: 1.100.0.0
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:
@@ -198,6 +200,31 @@ jobs:
             config: infologs-optz-ltofat-nimble
             flags: "--no-default-features --features esp32c6,wifi,nimble"
             reports: "esp_light_eth:light_eth esp_light_wifi:light_wifi esp_light_wifi_persistent:light_wifi_persistent"
+          # The other Wifi chips are only built, not size-tracked. The Xtensa
+          # ones (`toolchain: esp`) need the `esp` toolchain.
+          - name: esp32c3-wifi
+            backend: trouble
+            dir: examples/esp
+            triple: riscv32imc-unknown-none-elf
+            config: infologs-optz-ltofat
+            flags: "--no-default-features --features esp32c3,wifi,trouble --target riscv32imc-unknown-none-elf"
+            reports: ""
+          - name: esp32-wifi
+            backend: trouble
+            dir: examples/esp
+            triple: xtensa-esp32-none-elf
+            toolchain: esp
+            config: infologs-optz-ltofat
+            flags: "--no-default-features --features esp32,wifi,trouble --target xtensa-esp32-none-elf"
+            reports: ""
+          - name: esp32s3-wifi
+            backend: trouble
+            dir: examples/esp
+            triple: xtensa-esp32s3-none-elf
+            toolchain: esp
+            config: infologs-optz-ltofat
+            flags: "--no-default-features --features esp32s3,wifi,trouble --target xtensa-esp32s3-none-elf"
+            reports: ""
           - name: nrf52
             backend: trouble
             dir: examples/nrf
@@ -262,6 +289,10 @@ jobs:
       WIFI_SSID: "ssid"
       WIFI_PASS: "pass"
       THREAD_DATASET: "000003"
+      # The examples build with stable Rust and the prebuilt `core`. CI builds
+      # `core` and `alloc` with the examples' profile instead, which needs
+      # nightly; the Xtensa targets need it anyway, as they have no prebuilt `core`.
+      CARGO_UNSTABLE_BUILD_STD: "core,alloc"
     steps:
       - name: Setup | Rust
         uses: dtolnay/rust-toolchain@v1
@@ -272,11 +303,20 @@ jobs:
       - name: Setup | Rust thumbv6m-none-eabi
         run: rustup target add thumbv6m-none-eabi
 
+      - name: Setup | Rust Xtensa
+        if: matrix.toolchain == 'esp'
+        uses: esp-rs/xtensa-toolchain@v1.6
+        with:
+          default: true
+          buildtargets: esp32,esp32s3
+          version: ${{ env.rust_toolchain_xtensa }}
+
       # bindgen (e.g. `nrf-mpsl-sys`) loads the newest libclang on the runner, but
       # takes the builtin headers from the default `clang`. When the two versions
       # differ (Ubuntu 26.04: 22 vs 21), `<stdint.h>` comes out empty. Use the
-      # libclang of the default `clang`.
+      # libclang of the default `clang`. The Xtensa jobs keep the one from `espup`.
       - name: Setup | libclang
+        if: matrix.toolchain != 'esp'
         run: echo "LIBCLANG_PATH=$(dirname "$(readlink -f "$(command -v clang)")")/../lib" >> "$GITHUB_ENV"
 
       - name: Setup | Checkout
