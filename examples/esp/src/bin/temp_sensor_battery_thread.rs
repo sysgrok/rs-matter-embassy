@@ -78,7 +78,7 @@ use rs_matter_embassy::matter::dm::devices::DEV_TYPE_ROOT_NODE;
 use rs_matter_embassy::matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter_embassy::matter::dm::{
     Async, AsyncHandler, Cluster, Dataver, DeviceType, DmError, DmErrorCode, EmptyHandler,
-    Endpoint, HandlerContext, IMStatusCode, MatchContext, Node, ReadContext, ReadReply,
+    Endpoint, HandlerContext, ImStatusErrorCode, MatchContext, Node, ReadContext, ReadReply,
 };
 use rs_matter_embassy::matter::error::Error;
 use rs_matter_embassy::matter::persist::KvBlobStore;
@@ -410,7 +410,7 @@ struct ClockKeeper<'a>(&'a Matter<'a>);
 
 impl AsyncHandler for ClockKeeper<'_> {
     async fn read(&self, _ctx: impl ReadContext, _reply: impl ReadReply) -> Result<(), DmError> {
-        Err(DmErrorCode::Status(IMStatusCode::UnsupportedAttribute).into())
+        Err(DmErrorCode::Status(ImStatusErrorCode::UnsupportedAttribute).into())
     }
 
     fn bump_dataver(&self, _ctx: impl MatchContext) {}
