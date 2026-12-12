@@ -1589,10 +1589,12 @@ pub fn reset_settings(kv: impl KvBlobStoreAccess) -> Result<(), Error> {
 
                 let (data, buf) = buf.split_at_mut(len);
 
-                kv.store(OT_SETTINGS_KEY, data, buf)
+                kv.store(OT_SETTINGS_KEY, data, buf)?;
             }
-            None => kv.remove(OT_SETTINGS_KEY, buf),
+            None => kv.remove(OT_SETTINGS_KEY, buf)?,
         }
+
+        Ok(())
     })
 }
 
@@ -1716,7 +1718,7 @@ where
 
             let (data, buf) = buf.split_at_mut(offset);
 
-            kv.store(OT_SETTINGS_KEY, data, buf)
+            Ok(kv.store(OT_SETTINGS_KEY, data, buf)?)
         })
     }
 

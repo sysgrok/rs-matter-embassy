@@ -16,8 +16,7 @@ use embedded_storage::nor_flash::{ErrorType, NorFlash, ReadNorFlash};
 
 use esp_nvs::mem_flash::MemFlash;
 
-use rs_matter_embassy::matter::error::ErrorCode;
-use rs_matter_embassy::matter::persist::KvBlobStore;
+use rs_matter_embassy::matter::persist::{KvBlobStore, PersistErrorCode};
 use rs_matter_embassy::persist::{EspNvsKvBlobStore, ESP_IDF_MATTER_NAMESPACE};
 
 const IMAGE: &[u8] = include_bytes!("data/esp-idf-nvs.bin");
@@ -155,7 +154,7 @@ fn refuses_a_short_buffer() {
 
     let err = store.load(0x0001, &mut [0; 2]).unwrap_err();
 
-    assert_eq!(err.code(), ErrorCode::BufferTooSmall);
+    assert_eq!(err.code(), PersistErrorCode::BufferTooSmall);
 }
 
 #[test]

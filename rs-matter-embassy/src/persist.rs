@@ -5,9 +5,8 @@ use core::ops::Range;
 
 use embedded_storage_async::nor_flash::MultiwriteNorFlash;
 
-use rs_matter::error::Error;
 use rs_matter::fabric::MAX_FABRICS;
-use rs_matter::persist::KvBlobStore;
+use rs_matter::persist::{KvBlobStore, PersistError};
 use rs_matter::utils::futures::block_on;
 use rs_matter::utils::storage::Vec;
 
@@ -66,7 +65,11 @@ where
         }
     }
 
-    async fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+    async fn load<'a>(
+        &mut self,
+        key: u16,
+        buf: &'a mut [u8],
+    ) -> Result<Option<&'a [u8]>, PersistError> {
         let data: Option<&[u8]> = if self.keys.may_contain(&mut self.storage, key, buf).await {
             self.storage
                 .fetch_item(buf, &key)
@@ -91,7 +94,7 @@ where
         Ok(data)
     }
 
-    async fn store(&mut self, key: u16, data: &[u8], buf: &mut [u8]) -> Result<(), Error> {
+    async fn store(&mut self, key: u16, data: &[u8], buf: &mut [u8]) -> Result<(), PersistError> {
         // Before the write, so that the tracked keys stay a superset even if it fails
         self.keys.insert(key);
 
@@ -111,7 +114,7 @@ where
         Ok(())
     }
 
-    async fn remove(&mut self, key: u16, buf: &mut [u8]) -> Result<(), Error> {
+    async fn remove(&mut self, key: u16, buf: &mut [u8]) -> Result<(), PersistError> {
         if self.keys.may_contain(&mut self.storage, key, buf).await {
             self.storage
                 .remove_item(buf, &key)
@@ -131,15 +134,15 @@ impl<S> KvBlobStore for SeqMapKvBlobStore<S>
 where
     S: MultiwriteNorFlash,
 {
-    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, PersistError> {
         block_on(SeqMapKvBlobStore::load(self, key, buf))
     }
 
-    fn store(&mut self, key: u16, data: &[u8], buf: &mut [u8]) -> Result<(), Error> {
+    fn store(&mut self, key: u16, data: &[u8], buf: &mut [u8]) -> Result<(), PersistError> {
         block_on(SeqMapKvBlobStore::store(self, key, data, buf))
     }
 
-    fn remove(&mut self, key: u16, buf: &mut [u8]) -> Result<(), Error> {
+    fn remove(&mut self, key: u16, buf: &mut [u8]) -> Result<(), PersistError> {
         block_on(SeqMapKvBlobStore::remove(self, key, buf))
     }
 }

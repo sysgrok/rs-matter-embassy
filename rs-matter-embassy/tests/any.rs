@@ -7,8 +7,7 @@ use rs_matter_embassy::matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, 
 use rs_matter_embassy::matter::dm::networks::any::AnyNetworks;
 use std::collections::BTreeMap;
 
-use rs_matter_embassy::matter::error::Error;
-use rs_matter_embassy::matter::persist::{KvBlobStore, NETWORKS_KEY};
+use rs_matter_embassy::matter::persist::{KvBlobStore, PersistError, NETWORKS_KEY};
 use rs_matter_embassy::matter::utils::futures::block_on;
 use rs_matter_embassy::matter::utils::init::InitMaybeUninit;
 use rs_matter_embassy::stack::MatterStack;
@@ -19,19 +18,19 @@ use rs_matter_embassy::wireless::{select_net_type, EmbassyAnyNetwork};
 struct MemStore(BTreeMap<u16, Vec<u8>>);
 
 impl KvBlobStore for MemStore {
-    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, PersistError> {
         Ok(self.0.get(&key).map(|data| {
             buf[..data.len()].copy_from_slice(data);
             &buf[..data.len()]
         }))
     }
 
-    fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), Error> {
+    fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), PersistError> {
         self.0.insert(key, data.to_vec());
         Ok(())
     }
 
-    fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), Error> {
+    fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), PersistError> {
         self.0.remove(&key);
         Ok(())
     }

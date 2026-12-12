@@ -13,7 +13,7 @@ use esp_nvs::platform::{software_crc32, Crc};
 use esp_nvs::{Key, Nvs, MAX_KEY_LENGTH};
 
 use rs_matter::error::{Error, ErrorCode};
-use rs_matter::persist::KvBlobStore;
+use rs_matter::persist::{KvBlobStore, PersistError, PersistErrorCode};
 
 use crate::error::to_nvs_error;
 
@@ -103,7 +103,7 @@ impl<F> KvBlobStore for EspNvsKvBlobStore<F>
 where
     F: NorFlash,
 {
-    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, PersistError> {
         let data: Vec<u8> = match self.nvs.get(&self.namespace, &Self::key(key)) {
             Ok(data) => data,
             Err(NvsError::KeyNotFound | NvsError::NamespaceNotFound) => {
@@ -113,7 +113,9 @@ where
             Err(err) => return Err(to_nvs_error(err)),
         };
 
-        let buf = buf.get_mut(..data.len()).ok_or(ErrorCode::BufferTooSmall)?;
+        let buf = buf
+            .get_mut(..data.len())
+            .ok_or(PersistErrorCode::BufferTooSmall)?;
 
         buf.copy_from_slice(&data);
 
@@ -122,7 +124,7 @@ where
         Ok(Some(buf))
     }
 
-    fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), Error> {
+    fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), PersistError> {
         self.nvs
             .set(&self.namespace, &Self::key(key), data)
             .map_err(to_nvs_error)?;
@@ -132,7 +134,7 @@ where
         Ok(())
     }
 
-    fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), Error> {
+    fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), PersistError> {
         self.nvs
             .delete(&self.namespace, &Self::key(key))
             .map_err(to_nvs_error)?;
