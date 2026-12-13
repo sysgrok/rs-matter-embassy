@@ -363,10 +363,10 @@ openthread-driver-nrf = { version = "0.1", optional = true }
 rand_core = "0.9"
 
 # Only necessary when `rs-matter-embassy` is providing extra-sugar for the `esp32*` chips family
-esp-radio = { version = "1.0.0-beta.1", optional = true, features = ["ble"] }
-esp-hal = { version = "~1.2", optional = true, features = ["unstable"] }
+esp-radio = { version = "1.0.0-rc.0", optional = true, features = ["ble"] }
+esp-hal = { version = "~1.3", optional = true, features = ["unstable"] }
 # The heap the ESP32 chips report to Software Diagnostics; `internal-heap-stats` keeps its high watermark
-esp-alloc = { version = "0.11", optional = true, default-features = false, features = ["internal-heap-stats"] }
+esp-alloc = { version = "0.12", optional = true, default-features = false, features = ["internal-heap-stats"] }
 
 # Only necessary when `rs-matter-embassy` is providing extra-sugar for the RPi Pico W MCU
 cyw43 = { version = "0.7", optional = true, features = ["bluetooth"] }

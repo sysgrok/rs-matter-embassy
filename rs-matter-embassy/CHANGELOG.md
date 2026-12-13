@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * New: the Thread active and pending timestamps and the delay, in Thread Network Diagnostics
 * New: `EspNvsKvBlobStore`, behind the `esp-nvs` feature: a `KvBlobStore` over an NVS partition in the format of ESP-IDF (the `esp-nvs` crate), with the keys of `rs-matter-espidf`, so that a node moving from ESP-IDF keeps its state
 * Breaking: on `rs-matter` 0.5, `openthread` 0.5 and `nrf-802154` 0.2
+* Breaking: on `esp-hal` 1.3 and `esp-radio` 1.0.0-rc.0
 * Fix: the Thread network scan finds the network names, as it uses an MLE Discovery scan (`OpenThread::discover`) rather than a beacon scan; it keeps the strongest answer of each network and reports the strongest networks first
   * Breaking: `OtNetCtl::new` takes the buffer for the scan results, `OtMatterResources::scan_results` (new: `OtScanResults`)
 * Breaking: on `embassy-net` from GIT, which runs on `xarxa` instead of `smoltcp`
