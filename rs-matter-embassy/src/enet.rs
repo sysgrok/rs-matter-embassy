@@ -1,7 +1,6 @@
 //! Network interface: `EnetNetif` - a `Netif` trait implementation for `embassy-net`
 //! UDP: `EnetStack` - a `NetStack` trait implementation for `embassy-net`
 
-use core::cell::Cell;
 use core::cell::UnsafeCell;
 use core::future::{ready, Future};
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -38,7 +37,7 @@ use crate::matter::transport::MAX_RX_BUF_SIZE;
 use crate::matter::utils::futures::{join, select};
 use crate::matter::utils::init::{init, init_array_from_fn, zeroed, Init, UnsafeCellInit};
 use crate::matter::utils::storage::Vec;
-use crate::matter::utils::sync::blocking::Mutex;
+use crate::matter::utils::sync::blocking::CellMutex;
 #[cfg(feature = "_matter-tcp")]
 use crate::matter::utils::sync::IfMutex;
 use crate::matter::utils::sync::MaybeSend;
@@ -489,7 +488,7 @@ pub const MDNS_MULTICAST_MAC_IPV6: [u8; 6] = [0x33, 0x33, 0x00, 0x00, 0x00, 0xfb
 /// A `Netif` trait implementation for `embassy-net`
 pub struct EnetNetif<'d> {
     iface: Iface<'d>,
-    up: Mutex<Cell<bool>>,
+    up: CellMutex<bool>,
     netif_type: InterfaceTypeEnum,
 }
 
@@ -498,7 +497,7 @@ impl<'d> EnetNetif<'d> {
     pub const fn new(iface: Iface<'d>, netif_type: InterfaceTypeEnum) -> Self {
         Self {
             iface,
-            up: Mutex::new(Cell::new(false)),
+            up: CellMutex::new(false),
             netif_type,
         }
     }
@@ -546,7 +545,7 @@ impl NetChangeNotif for EnetNetif<'_> {
         // Embassy does have a `wait_config_up/down` but no `wait_config_change`
         // Use a timer as a workaround
 
-        if self.up.lock(|up| up.get()) {
+        if self.up.lock(|up| *up) {
             select(
                 self.iface.wait_config_down(),
                 Timer::after(Duration::from_secs(TIMEOUT_PERIOD_SECS as _)),
@@ -560,7 +559,7 @@ impl NetChangeNotif for EnetNetif<'_> {
             .await;
         }
 
-        self.up.lock(|up| up.set(self.iface.is_config_up()));
+        self.up.lock(|up| *up = self.iface.is_config_up());
     }
 }
 
@@ -735,7 +734,7 @@ pub struct EnetMatterTcpBuffers<
     const RX: usize = ENET_MATTER_TCP_RX_BUF_SIZE_DEFAULT,
     const TX: usize = ENET_MATTER_TCP_TX_BUF_SIZE_DEFAULT,
 > {
-    taken: Mutex<Cell<[bool; SOCKETS]>>,
+    taken: CellMutex<[bool; SOCKETS]>,
     slots: [UnsafeCell<EnetTcpSlot<RX, TX>>; SOCKETS],
 }
 
@@ -751,7 +750,7 @@ impl<const SOCKETS: usize, const RX: usize, const TX: usize> EnetMatterTcpBuffer
         }
 
         Self {
-            taken: Mutex::new(Cell::new([false; SOCKETS])),
+            taken: CellMutex::new([false; SOCKETS]),
             slots: [Self::SLOT; SOCKETS],
         }
     }
@@ -764,7 +763,7 @@ impl<const SOCKETS: usize, const RX: usize, const TX: usize> EnetMatterTcpBuffer
         }
 
         init!(Self {
-            taken: Mutex::new(Cell::new([false; SOCKETS])),
+            taken: CellMutex::new([false; SOCKETS]),
             slots <- init_array_from_fn(|_| UnsafeCell::init(EnetTcpSlot::init())),
         })
     }
@@ -811,12 +810,10 @@ impl<const SOCKETS: usize, const RX: usize, const TX: usize> slots::EnetTcpSlots
 {
     #[allow(clippy::mut_from_ref)]
     fn take(&self) -> Option<(usize, &mut [u8], &mut [u8])> {
-        let index = self.taken.lock(|taken| {
-            let mut slots = taken.get();
+        let index = self.taken.lock(|slots| {
             let index = slots.iter().position(|taken| !taken)?;
 
             slots[index] = true;
-            taken.set(slots);
 
             Some(index)
         })?;
@@ -829,11 +826,7 @@ impl<const SOCKETS: usize, const RX: usize, const TX: usize> slots::EnetTcpSlots
     }
 
     fn give_back(&self, index: usize) {
-        self.taken.lock(|taken| {
-            let mut slots = taken.get();
-            slots[index] = false;
-            taken.set(slots);
-        });
+        self.taken.lock(|slots| slots[index] = false);
     }
 }
 

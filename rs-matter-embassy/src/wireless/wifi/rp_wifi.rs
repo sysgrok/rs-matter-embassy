@@ -1,4 +1,4 @@
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 use core::convert::Infallible;
 use core::future::{poll_fn, Future};
 use core::pin::{pin, Pin};
@@ -55,7 +55,7 @@ unsafe impl Binding<DMA_IRQ_0, dma::InterruptHandler<DMA_CH1>> for Cyw43PioInter
 /// are allocated from a small bump allocator, keeping the state as a local of those futures
 /// would inflate the bump memory requirements by its full size. Hence the state lives in a
 /// `static` instead, and is handed out - exclusively - via this guard.
-static CYW43_STATE_TAKEN: Mutex<Cell<bool>, CriticalSectionRawMutex> = Mutex::new(Cell::new(false));
+static CYW43_STATE_TAKEN: Mutex<bool, CriticalSectionRawMutex> = Mutex::new(false);
 static mut CYW43_STATE: cyw43::State = cyw43::State::new();
 
 /// An exclusive borrow of the singleton `cyw43::State` instance.
@@ -69,7 +69,7 @@ impl Cyw43State {
     /// Panics if the state is already taken.
     fn take() -> Self {
         CYW43_STATE_TAKEN.lock(|taken| {
-            if taken.replace(true) {
+            if core::mem::replace(taken, true) {
                 panic!("The cyw43 driver state is already in use");
             }
         });
@@ -92,7 +92,7 @@ impl Cyw43State {
 
 impl Drop for Cyw43State {
     fn drop(&mut self) {
-        CYW43_STATE_TAKEN.lock(|taken| taken.set(false));
+        CYW43_STATE_TAKEN.lock(|taken| *taken = false);
     }
 }
 

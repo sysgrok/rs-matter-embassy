@@ -13,8 +13,6 @@
 //! Accessory-side notion. It is a standalone utility for `rs-matter` users taking the Controller
 //! role, which is why it sits behind its own `nimble-central` feature.
 
-use core::cell::Cell;
-
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 
 use nimble_rs::gap::GapEvent;
@@ -24,7 +22,6 @@ use nimble_rs::{Ble, BleAddr, HostEvent};
 use rs_matter::error::{Error, ErrorCode};
 use rs_matter::transport::network::btp::Btp;
 use rs_matter::transport::network::BtAddr;
-use rs_matter::utils::cell::RefCell;
 use rs_matter::utils::futures::{select, Coalesce};
 use rs_matter::utils::init::{init, Init};
 use rs_matter::utils::storage::Vec;
@@ -42,17 +39,17 @@ const PEER_ADDR_TYPE: u8 = 0; // BLE_ADDR_PUBLIC
 
 /// The context of the currently running client, as an address (`0` when none is running).
 ///
-/// The central counterpart of the peripheral's `CONTEXT`; see there for why this is a
-/// critical-section-guarded `Cell` rather than an `AtomicPtr`.
-static CLIENT_CONTEXT: Mutex<Cell<usize>, CriticalSectionRawMutex> = Mutex::new(Cell::new(0));
+/// A critical-section mutex rather than an `AtomicPtr`: `core::sync::atomic` is absent on the
+/// atomic-less baremetal targets this crate supports (e.g. `riscv32imc` for the `esp32c3`).
+static CLIENT_CONTEXT: Mutex<usize, CriticalSectionRawMutex> = Mutex::new(0);
 
 fn set_client_context(context: Option<&NimbleBtpGattClientContext>) {
     let addr = context.map_or(0, |context| context as *const _ as usize);
-    CLIENT_CONTEXT.lock(|cell| cell.set(addr));
+    CLIENT_CONTEXT.lock(|client| *client = addr);
 }
 
 fn client_context() -> Option<&'static NimbleBtpGattClientContext> {
-    let context = CLIENT_CONTEXT.lock(|cell| cell.get()) as *const NimbleBtpGattClientContext;
+    let context = CLIENT_CONTEXT.lock(|client| *client) as *const NimbleBtpGattClientContext;
 
     // SAFETY: published by `run`, unpublished before `run` returns; the context outlives the client.
     unsafe { context.as_ref() }
@@ -126,7 +123,7 @@ impl State {
 
 /// The `'static` backing state of [`NimbleBtpGattClient`], split out for `const`/static allocation.
 pub struct NimbleBtpGattClientContext {
-    state: Mutex<RefCell<State>, CriticalSectionRawMutex>,
+    state: Mutex<State, CriticalSectionRawMutex>,
     /// Fired on any discovery/connection progress; `run` waits on it between the setup steps.
     notify_progress: Signal<Option<()>, CriticalSectionRawMutex>,
     /// Fired when a `C2` indication arrives (there may be incoming data to pump).
@@ -140,7 +137,7 @@ impl NimbleBtpGattClientContext {
     #[inline(always)]
     pub const fn new() -> Self {
         Self {
-            state: Mutex::new(RefCell::new(State::new())),
+            state: Mutex::new(State::new()),
             notify_progress: Signal::new(None),
             notify_in: Signal::new(None),
             notify_out: Signal::new(None),
@@ -150,7 +147,7 @@ impl NimbleBtpGattClientContext {
     /// Return an in-place initializer.
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            state <- Mutex::init(RefCell::init(State::init())),
+            state <- Mutex::init(State::init()),
             notify_progress <- Signal::init(None),
             notify_in <- Signal::init(None),
             notify_out <- Signal::init(None),
@@ -158,7 +155,7 @@ impl NimbleBtpGattClientContext {
     }
 
     pub(crate) fn reset(&self) {
-        self.state.lock(|state| *state.borrow_mut() = State::new());
+        self.state.lock(|state| *state = State::new());
 
         for signal in [&self.notify_progress, &self.notify_in, &self.notify_out] {
             signal.modify(|state| {
@@ -201,9 +198,7 @@ where
     pub async fn run(&mut self, btp: &Btp, addr: BtAddr) -> Result<(), Error> {
         self.context.reset();
 
-        self.context
-            .state
-            .lock(|state| state.borrow_mut().peer = addr);
+        self.context.state.lock(|state| state.peer = addr);
 
         set_client_context(Some(self.context));
         let _guard = scopeguard::guard((), |_| set_client_context(None));
@@ -260,23 +255,16 @@ where
         ble.discover_services(conn).map_err(to_matter_err_ble)?;
         self.wait_state(|s| s.services_done || s.failed).await;
 
-        let (start, end) = self
-            .context
-            .state
-            .lock(|s| s.borrow().matter_range)
-            .ok_or_else(|| {
-                error!("Matter BTP service not found on peer");
-                Error::new(ErrorCode::BtpError)
-            })?;
+        let (start, end) = self.context.state.lock(|s| s.matter_range).ok_or_else(|| {
+            error!("Matter BTP service not found on peer");
+            Error::new(ErrorCode::BtpError)
+        })?;
 
         ble.discover_characteristics(conn, start, end)
             .map_err(to_matter_err_ble)?;
         self.wait_state(|s| s.chars_done || s.failed).await;
 
-        let (c1_val, c2_val) = self.context.state.lock(|s| {
-            let s = s.borrow();
-            (s.c1_val, s.c2_val)
-        });
+        let (c1_val, c2_val) = self.context.state.lock(|s| (s.c1_val, s.c2_val));
         let (c1_val, c2_val) = match (c1_val, c2_val) {
             (Some(c1), Some(c2)) => (c1, c2),
             _ => {
@@ -296,7 +284,7 @@ where
             .map_err(to_matter_err_ble)?;
         self.wait_state(|s| s.subscribed || s.failed).await;
 
-        if self.context.state.lock(|s| s.borrow().failed) {
+        if self.context.state.lock(|s| s.failed) {
             return Err(Error::new(ErrorCode::BtpError));
         }
 
@@ -319,13 +307,13 @@ where
     }
 
     fn connected_handle(&self) -> Option<u16> {
-        self.context.state.lock(|s| s.borrow().conn_handle)
+        self.context.state.lock(|s| s.conn_handle)
     }
 
     /// Await until `pred` holds over the session state, waking on any progress signal.
     async fn wait_state(&self, pred: impl Fn(&State) -> bool) {
         loop {
-            if self.context.state.lock(|s| pred(&s.borrow())) {
+            if self.context.state.lock(|s| pred(&*s)) {
                 return;
             }
 
@@ -337,8 +325,6 @@ where
     async fn process_incoming(&self, btp: &Btp) -> Result<(), Error> {
         loop {
             let processed = self.context.state.lock(|state| {
-                let mut state = state.borrow_mut();
-
                 if state.failed {
                     return Err(Error::new(ErrorCode::BtpError));
                 }
@@ -374,8 +360,6 @@ where
     ) -> Result<(), Error> {
         loop {
             let processed = self.context.state.lock(|state| {
-                let mut state = state.borrow_mut();
-
                 if state.failed {
                     return Err(Error::new(ErrorCode::BtpError));
                 }
@@ -418,7 +402,7 @@ where
 fn on_host_event(event: HostEvent) {
     if matches!(event, HostEvent::Sync) {
         if let Some(context) = client_context() {
-            context.state.lock(|s| s.borrow_mut().synced = true);
+            context.state.lock(|s| s.synced = true);
             context.notify_progress.signal(());
         }
     }
@@ -436,7 +420,6 @@ fn on_gap_event(event: GapEvent<'_>) -> i32 {
             status,
         } => {
             context.state.lock(|s| {
-                let mut s = s.borrow_mut();
                 if status.is_ok() {
                     s.conn_handle = Some(conn_handle);
                 } else {
@@ -446,14 +429,13 @@ fn on_gap_event(event: GapEvent<'_>) -> i32 {
             context.notify_progress.signal(());
         }
         GapEvent::Disconnect { .. } => {
-            context.state.lock(|s| s.borrow_mut().failed = true);
+            context.state.lock(|s| s.failed = true);
             context.notify_progress.signal(());
             context.notify_in.signal(());
             context.notify_out.signal(());
         }
         GapEvent::Mtu { conn_handle, value } => {
             context.state.lock(|s| {
-                let mut s = s.borrow_mut();
                 if s.conn_handle == Some(conn_handle) {
                     s.mtu = Some(value);
                 }
@@ -477,20 +459,18 @@ fn on_gattc_event(event: GattcEvent<'_>) {
             Some(service) => {
                 if service.uuid == BTP_SERVICE_UUID {
                     context.state.lock(|s| {
-                        s.borrow_mut().matter_range =
-                            Some((service.start_handle, service.end_handle));
+                        s.matter_range = Some((service.start_handle, service.end_handle));
                     });
                 }
             }
             None => {
-                context.state.lock(|s| s.borrow_mut().services_done = true);
+                context.state.lock(|s| s.services_done = true);
                 context.notify_progress.signal(());
             }
         },
         // Characteristic discovery: capture C1/C2 value handles, signal on completion.
         GattcEvent::Characteristic { chr, .. } => match chr {
             Some(chr) => context.state.lock(|s| {
-                let mut s = s.borrow_mut();
                 if chr.uuid == BTP_C1_UUID {
                     s.c1_val = Some(chr.val_handle);
                 } else if chr.uuid == BTP_C2_UUID {
@@ -498,7 +478,7 @@ fn on_gattc_event(event: GattcEvent<'_>) {
                 }
             }),
             None => {
-                context.state.lock(|s| s.borrow_mut().chars_done = true);
+                context.state.lock(|s| s.chars_done = true);
                 context.notify_progress.signal(());
             }
         },
@@ -508,17 +488,13 @@ fn on_gattc_event(event: GattcEvent<'_>) {
             status,
             ..
         } => {
-            let (c2_val, c1_val) = context
-                .state
-                .lock(|s| (s.borrow().c2_val, s.borrow().c1_val));
+            let (c2_val, c1_val) = context.state.lock(|s| (s.c2_val, s.c1_val));
 
             if Some(attr_handle) == c2_val.map(|h| h + 1) {
-                context
-                    .state
-                    .lock(|s| s.borrow_mut().subscribed = status == 0);
+                context.state.lock(|s| s.subscribed = status == 0);
                 context.notify_progress.signal(());
             } else if Some(attr_handle) == c1_val {
-                context.state.lock(|s| s.borrow_mut().out_inflight = false);
+                context.state.lock(|s| s.out_inflight = false);
                 context.notify_out.signal(());
             }
         }
@@ -526,11 +502,10 @@ fn on_gattc_event(event: GattcEvent<'_>) {
         GattcEvent::Notify {
             attr_handle, data, ..
         } => {
-            let c2_val = context.state.lock(|s| s.borrow().c2_val);
+            let c2_val = context.state.lock(|s| s.c2_val);
 
             if Some(attr_handle) == c2_val {
                 context.state.lock(|s| {
-                    let mut s = s.borrow_mut();
                     if s.in_data.is_empty() && s.in_data.resize_default(MAX_MTU_SIZE).is_ok() {
                         match data.read(&mut s.in_data) {
                             Ok(len) => s.in_data.truncate(len),

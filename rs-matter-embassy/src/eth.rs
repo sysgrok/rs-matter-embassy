@@ -1,6 +1,5 @@
 //! Ethernet: an Embassy Matter stack running over an Ethernet network.
 
-use core::cell::Cell;
 use core::marker::PhantomData;
 use core::pin::pin;
 
@@ -24,7 +23,7 @@ use crate::matter::transport::network::mdns::builtin::BuiltinMdns;
 use crate::matter::transport::network::tcp::TcpConfig;
 use crate::matter::utils::futures::{select, Coalesce};
 use crate::matter::utils::init::{init, Init};
-use crate::matter::utils::sync::blocking::Mutex;
+use crate::matter::utils::sync::blocking::CellMutex;
 use crate::matter::utils::sync::IfMutex;
 use crate::stack::eth::{EthernetDriver, EthernetTask};
 use crate::stack::network::{Embedding, EthStackNetwork, StackNetwork};
@@ -326,16 +325,16 @@ impl EthDiag for EnetEthDiag<'_, '_> {
     }
 
     fn packet_rx_count(&self) -> Result<u64, Error> {
-        Ok(self.counters.rx.lock(Cell::get))
+        Ok(self.counters.rx.lock(|count| *count))
     }
 
     fn packet_tx_count(&self) -> Result<u64, Error> {
-        Ok(self.counters.tx.lock(Cell::get))
+        Ok(self.counters.tx.lock(|count| *count))
     }
 
     fn reset_counts(&self) -> Result<(), Error> {
-        self.counters.rx.lock(|count| count.set(0));
-        self.counters.tx.lock(|count| count.set(0));
+        self.counters.rx.lock(|count| *count = 0);
+        self.counters.tx.lock(|count| *count = 0);
 
         Ok(())
     }
@@ -343,21 +342,21 @@ impl EthDiag for EnetEthDiag<'_, '_> {
 
 /// The packet counts of an `EnetCountingDriver`.
 pub struct EnetCounters {
-    rx: Mutex<Cell<u64>>,
-    tx: Mutex<Cell<u64>>,
+    rx: CellMutex<u64>,
+    tx: CellMutex<u64>,
 }
 
 impl EnetCounters {
     /// Create a new instance of the `EnetCounters` type.
     pub const fn new() -> Self {
         Self {
-            rx: Mutex::new(Cell::new(0)),
-            tx: Mutex::new(Cell::new(0)),
+            rx: CellMutex::new(0),
+            tx: CellMutex::new(0),
         }
     }
 
-    fn inc(count: &Mutex<Cell<u64>>) {
-        count.lock(|count| count.set(count.get().wrapping_add(1)));
+    fn inc(count: &CellMutex<u64>) {
+        count.lock(|count| *count = count.wrapping_add(1));
     }
 }
 

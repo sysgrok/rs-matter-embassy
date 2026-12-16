@@ -1,4 +1,3 @@
-use core::cell::Cell;
 use core::cmp::Reverse;
 
 use esp_radio::wifi::scan::{ScanConfig, ScanTypeConfig};
@@ -18,7 +17,7 @@ use crate::matter::dm::clusters::wifi_diag::{
 use crate::matter::dm::networks::NetChangeNotif;
 use crate::matter::error::{Error, ErrorCode};
 use crate::matter::tlv::Nullable;
-use crate::matter::utils::sync::blocking::Mutex;
+use crate::matter::utils::sync::blocking::CellMutex;
 use crate::matter::utils::sync::IfMutex;
 use crate::matter::utils::timers::{Duration, Timer};
 
@@ -92,7 +91,7 @@ impl WifiConfig {
 /// An adaptor from the `esp-wifi` Wifi controller API to the `rs-matter` Wifi controller API
 pub struct EspWifiController<'a> {
     controller: IfMutex<WifiController<'a>>,
-    connected: Mutex<Cell<bool>>,
+    connected: CellMutex<bool>,
     config: WifiConfig,
 }
 
@@ -104,7 +103,7 @@ impl<'a> EspWifiController<'a> {
     pub const fn new(controller: WifiController<'a>) -> Self {
         Self {
             controller: IfMutex::new(controller),
-            connected: Mutex::new(Cell::new(false)),
+            connected: CellMutex::new(false),
             config: WifiConfig::new(),
         }
     }
@@ -227,9 +226,7 @@ impl NetCtl for EspWifiController<'_> {
             info!("Wifi already connected, disconnecting first");
             let _ = ctl.disconnect_async().await;
 
-            self.connected.lock(|connected| {
-                connected.set(false);
-            });
+            self.connected.lock(|connected| *connected = false);
         }
 
         // An empty password means an open network; anything else is taken as WPA2-Personal,
@@ -260,8 +257,8 @@ impl NetCtl for EspWifiController<'_> {
         ctl.connect_async().await.map_err(|e| to_ctl_err2(&e))?;
 
         self.connected.lock(|connected| {
-            info!("Wifi state updated: {} -> {}", connected.get(), true);
-            connected.set(true);
+            info!("Wifi state updated: {} -> {}", *connected, true);
+            *connected = true;
         });
 
         info!("Wifi connected");
@@ -277,14 +274,10 @@ impl NetChangeNotif for EspWifiController<'_> {
 
             let new_connected = ctl.is_connected();
             self.connected.lock(|connected| {
-                if connected.get() != new_connected {
-                    warn!(
-                        "Wifi state changed: {} -> {}",
-                        connected.get(),
-                        new_connected
-                    );
+                if *connected != new_connected {
+                    warn!("Wifi state changed: {} -> {}", *connected, new_connected);
 
-                    connected.set(new_connected);
+                    *connected = new_connected;
                     true
                 } else {
                     false
@@ -314,7 +307,7 @@ impl NetChangeNotif for EspWifiController<'_> {
 
 impl WirelessDiag for EspWifiController<'_> {
     fn connected(&self) -> Result<bool, Error> {
-        Ok(self.connected.lock(|connected| connected.get()))
+        Ok(self.connected.lock(|connected| *connected))
     }
 }
 

@@ -10,7 +10,6 @@ use embassy_executor::ExecutorId;
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 
-use crate::matter::utils::cell::RefCell;
 use crate::matter::utils::sync::blocking::Mutex;
 use crate::matter::utils::timers::{Duration, Instant};
 
@@ -22,8 +21,7 @@ pub const MAX_TASKS: usize = 32;
 
 embassy_executor::trace_impl!(ExecutorTrace);
 
-static STATE: Mutex<RefCell<State>, CriticalSectionRawMutex> =
-    Mutex::new(RefCell::new(State::new()));
+static STATE: Mutex<State, CriticalSectionRawMutex> = Mutex::new(State::new());
 
 /// The trace hooks of `embassy-executor`; see the module docs.
 pub struct ExecutorTrace;
@@ -32,7 +30,7 @@ impl ExecutorTrace {
     /// Visit the executors that have run.
     pub fn executors(mut f: impl FnMut(&ExecutorStats)) {
         for index in 0..MAX_EXECUTORS {
-            let stats = STATE.lock(|state| state.borrow().executors[index].map(|e| e.stats()));
+            let stats = STATE.lock(|state| state.executors[index].map(|e| e.stats()));
 
             if let Some(stats) = stats {
                 f(&stats);
@@ -43,7 +41,7 @@ impl ExecutorTrace {
     /// Visit the tasks that are alive.
     pub fn tasks(mut f: impl FnMut(&TaskStats)) {
         for index in 0..MAX_TASKS {
-            let stats = STATE.lock(|state| state.borrow().tasks[index].map(|t| t.stats()));
+            let stats = STATE.lock(|state| state.tasks[index].map(|t| t.stats()));
 
             if let Some(stats) = stats {
                 f(&stats);
@@ -58,23 +56,23 @@ impl Trace for ExecutorTrace {
     fn task_new(executor: ExecutorId, task: TaskRef) {
         let name = task.metadata().name();
 
-        STATE.lock(|state| state.borrow_mut().task_new(executor.get(), task, name));
+        STATE.lock(|state| state.task_new(executor.get(), task, name));
     }
 
     fn task_end(_executor: ExecutorId, task: TaskRef) {
-        STATE.lock(|state| state.borrow_mut().task_end(task));
+        STATE.lock(|state| state.task_end(task));
     }
 
     fn task_exec_begin(executor: ExecutorId, _task: TaskRef) {
         let now = Instant::now().as_ticks();
 
-        STATE.lock(|state| state.borrow_mut().task_exec_begin(executor.get(), now));
+        STATE.lock(|state| state.task_exec_begin(executor.get(), now));
     }
 
     fn task_exec_end(executor: ExecutorId, task: TaskRef) {
         let now = Instant::now().as_ticks();
 
-        STATE.lock(|state| state.borrow_mut().task_exec_end(executor.get(), task, now));
+        STATE.lock(|state| state.task_exec_end(executor.get(), task, now));
     }
 
     fn task_ready_begin(_executor: ExecutorId, _task: TaskRef) {}
@@ -85,7 +83,7 @@ impl Trace for ExecutorTrace {
 
     fn task_name_set(task: TaskRef, name: &'static str) {
         STATE.lock(|state| {
-            if let Some(entry) = state.borrow_mut().task(task) {
+            if let Some(entry) = state.task(task) {
                 entry.name = Some(name);
             }
         });

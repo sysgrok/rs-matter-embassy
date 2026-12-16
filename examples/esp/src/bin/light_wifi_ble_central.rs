@@ -14,7 +14,6 @@
 #![no_main]
 #![recursion_limit = "256"]
 
-use core::cell::Cell;
 use core::future::pending;
 use core::net::{Ipv4Addr, SocketAddr};
 use core::pin::pin;
@@ -62,7 +61,7 @@ use rs_matter_embassy::matter::error::Error;
 use rs_matter_embassy::matter::persist::{DummyKvBlobStore, VENDOR_KEYS_START};
 use rs_matter_embassy::matter::utils::futures::{select3, Coalesce};
 use rs_matter_embassy::matter::utils::init::InitMaybeUninit;
-use rs_matter_embassy::matter::utils::sync::blocking::Mutex;
+use rs_matter_embassy::matter::utils::sync::blocking::CellMutex;
 use rs_matter_embassy::matter::utils::timers::{Duration, Timer};
 use rs_matter_embassy::matter::{clusters, devices};
 use rs_matter_embassy::rand::reseeding_csprng;
@@ -302,15 +301,15 @@ async fn main(_s: Spawner) {
 }
 
 /// How many advertisements the scan saw
-struct Seen(Mutex<Cell<u32>>);
+struct Seen(CellMutex<u32>);
 
 impl Seen {
     const fn new() -> Self {
-        Self(Mutex::new(Cell::new(0)))
+        Self(CellMutex::new(0))
     }
 
     fn get(&self) -> u32 {
-        self.0.lock(Cell::get)
+        self.0.lock(|seen| *seen)
     }
 }
 
@@ -318,7 +317,7 @@ impl EventHandler for Seen {
     fn on_adv_reports(&self, reports: LeAdvReportsIter) {
         let count = reports.len() as u32;
 
-        self.0.lock(|seen| seen.set(seen.get().wrapping_add(count)));
+        self.0.lock(|seen| *seen = seen.wrapping_add(count));
     }
 }
 

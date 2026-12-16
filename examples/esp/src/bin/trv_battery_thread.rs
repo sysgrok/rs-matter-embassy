@@ -79,7 +79,6 @@ use rs_matter_embassy::matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter_embassy::matter::dm::{Async, Cluster, Dataver, EmptyHandler, Endpoint, Node};
 use rs_matter_embassy::matter::error::Error;
 use rs_matter_embassy::matter::persist::{KvBlobStore, VENDOR_KEYS_START};
-use rs_matter_embassy::matter::utils::cell::RefCell;
 use rs_matter_embassy::matter::utils::futures::{select, Coalesce, Either};
 use rs_matter_embassy::matter::utils::init::InitMaybeUninit;
 use rs_matter_embassy::matter::utils::sync::blocking::Mutex;
@@ -319,7 +318,7 @@ const VALVE_ENDPOINT_ID: u16 = 1;
 /// A real one would read its temperature sensor and drive the valve motor from `apply`; this one
 /// keeps a fixed room temperature and just remembers what the handler asked for.
 struct RadiatorValve {
-    state: Mutex<RefCell<ValveState>>,
+    state: Mutex<ValveState>,
 }
 
 struct ValveState {
@@ -331,19 +330,17 @@ struct ValveState {
 impl RadiatorValve {
     const fn new() -> Self {
         Self {
-            state: Mutex::new(RefCell::new(ValveState {
+            state: Mutex::new(ValveState {
                 system_mode: SystemModeEnum::Off,
                 heating_setpoint: Self::OCCUPIED_HEATING_SETPOINT,
                 local_temperature: 1950,
-            })),
+            }),
         }
     }
 
     /// Whether the valve is open: heating, and the room below the setpoint.
     fn heating(&self) -> bool {
         self.state.lock(|state| {
-            let state = state.borrow();
-
             state.system_mode == SystemModeEnum::Heat
                 && state.local_temperature < state.heating_setpoint
         })
@@ -375,7 +372,7 @@ impl ThermostatHooks for RadiatorValve {
     const OCCUPIED_HEATING_SETPOINT: i16 = 2000;
 
     fn local_temperature(&self) -> Option<i16> {
-        Some(self.state.lock(|state| state.borrow().local_temperature))
+        Some(self.state.lock(|state| state.local_temperature))
     }
 
     fn running_state(&self) -> RelayStateBitmap {
@@ -390,8 +387,6 @@ impl ThermostatHooks for RadiatorValve {
     /// a setpoint - the moment a real valve would start its motor.
     fn apply(&self, system_mode: SystemModeEnum, heating_setpoint: i16, _cooling_setpoint: i16) {
         self.state.lock(|state| {
-            let mut state = state.borrow_mut();
-
             state.system_mode = system_mode;
             state.heating_setpoint = heating_setpoint;
         });

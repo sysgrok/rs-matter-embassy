@@ -1,6 +1,5 @@
 //! A call stack, painted so that the deepest it went can be measured.
 
-use core::cell::Cell;
 use core::hint::black_box;
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -21,7 +20,7 @@ pub struct CallStack {
     name: &'static str,
     bottom: *const u32,
     top: *const u32,
-    painted: Mutex<Cell<bool>, CriticalSectionRawMutex>,
+    painted: Mutex<bool, CriticalSectionRawMutex>,
 }
 
 // SAFETY: the pointers are only used as addresses, for volatile reads of the stack and for
@@ -41,7 +40,7 @@ impl CallStack {
             name,
             bottom,
             top,
-            painted: Mutex::new(Cell::new(false)),
+            painted: Mutex::new(false),
         }
     }
 
@@ -85,7 +84,7 @@ impl CallStack {
             });
         }
 
-        self.painted.lock(|painted| painted.set(true));
+        self.painted.lock(|painted| *painted = true);
 
         true
     }
@@ -99,7 +98,7 @@ impl CallStack {
 
     /// The fewest bytes free since the stack was painted; `None` if it never was.
     pub fn free_minimum(&self) -> Option<usize> {
-        if !self.painted.lock(Cell::get) {
+        if !self.painted.lock(|painted| *painted) {
             return None;
         }
 

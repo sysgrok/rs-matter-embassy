@@ -319,7 +319,7 @@ log = { version = "0.4", default-features = false, optional = true }
 defmt = { version = "1", optional = true, features = ["ip_in_core"] }
 cfg-if = "1"
 enumset = { version = "1", default-features = false }
-embassy-sync = "0.8"
+embassy-sync = "0.9"
 embedded-io = "0.7"
 scopeguard = { version = "1", default-features = false }
 rs-matter = { version = "0.5", default-features = false }

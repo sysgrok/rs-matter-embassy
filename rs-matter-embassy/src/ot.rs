@@ -52,7 +52,6 @@ use crate::matter::persist::VENDOR_KEYS_START;
 use crate::matter::transport::network::mdns::{DottedName, MdnsRemoteService, MdnsTxt};
 use crate::matter::transport::network::MatterRemoteService;
 use crate::matter::transport::MdnsResponder;
-use crate::matter::utils::cell::RefCell;
 use crate::matter::utils::futures::{select, select3, Coalesce};
 use crate::matter::utils::init::zeroed;
 use crate::matter::utils::init::{init, Init};
@@ -598,21 +597,21 @@ impl NetChangeNotif for OtNetif<'_> {
 /// Kept with the resources rather than in the scan's future, which the
 /// commissioning invoke path would otherwise carry.
 pub struct OtScanResults {
-    results: Mutex<RefCell<Vec<ThreadScanResult, MAX_THREAD_SCAN_RESULTS>>>,
+    results: Mutex<Vec<ThreadScanResult, MAX_THREAD_SCAN_RESULTS>>,
 }
 
 impl OtScanResults {
     /// Create a new `OtScanResults` instance
     pub const fn new() -> Self {
         Self {
-            results: Mutex::new(RefCell::new(Vec::new())),
+            results: Mutex::new(Vec::new()),
         }
     }
 
     /// Return an in-place initializer for `OtScanResults`
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            results <- Mutex::init(RefCell::init(Vec::init())),
+            results <- Mutex::init(Vec::init()),
         })
     }
 }
@@ -703,7 +702,7 @@ impl NetCtl for OtNetCtl<'_> {
         // network is kept, and only the strongest networks when they do not fit
         let results = &self.1.results;
 
-        results.lock(|results| results.borrow_mut().clear());
+        results.lock(|results| results.clear());
 
         self.0
             .discover(Channels::all(), |scan_result| {
@@ -717,10 +716,7 @@ impl NetCtl for OtNetCtl<'_> {
                     .unwrap_or(true)
                 {
                     results.lock(|results| {
-                        ThreadScanResult::keep_strongest(
-                            &mut results.borrow_mut(),
-                            scan_result.into(),
-                        )
+                        ThreadScanResult::keep_strongest(results, scan_result.into())
                     });
                 }
             })
@@ -729,14 +725,13 @@ impl NetCtl for OtNetCtl<'_> {
 
         // Strongest first
         let count = results.lock(|results| {
-            let mut results = results.borrow_mut();
             results.sort_unstable_by_key(|result| core::cmp::Reverse(result.rssi));
             results.len()
         });
 
         // Each result is copied out, so that `f` runs without the lock held
         for index in 0..count {
-            let Some(result) = results.lock(|results| results.borrow().get(index).cloned()) else {
+            let Some(result) = results.lock(|results| results.get(index).cloned()) else {
                 break;
             };
 
@@ -1337,10 +1332,10 @@ impl<'a, 'd> OtMdns<'a, 'd> {
             let buf = &mut *buf;
 
             // `Matter::mdns_services` invokes its closure with the `Matter` state
-            // mutably borrowed, and `MatterLocalService::service` reads that same
-            // state back (for the ICD TXT keys) - so expanding a service inside the
-            // closure panics on a re-entrant borrow. Collect the published services
-            // first, then expand and register them with the borrow released.
+            // locked, and `MatterLocalService::service` reads that same state back
+            // (for the ICD TXT keys) - so expanding a service inside the closure
+            // panics on a re-entrant lock. Collect the published services first,
+            // then expand and register them with the lock released.
             let mut services = Vec::<MatterLocalService, MAX_LOCAL_SERVICES>::new();
 
             unwrap!(matter.mdns_services(|matter_service| {

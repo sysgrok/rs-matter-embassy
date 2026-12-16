@@ -4,7 +4,6 @@
 //! An alternative to the `trouble-host` backend in the sibling `trouble` module. Both drive a
 //! plain `bt-hci` controller, so the choice is purely which host stack ends up in the binary.
 
-use core::cell::Cell;
 use core::pin::pin;
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -22,7 +21,6 @@ use rs_matter::transport::network::btp::{
     MATTER_BLE_SERVICE_UUID16,
 };
 use rs_matter::transport::network::BtAddr;
-use rs_matter::utils::cell::RefCell;
 use rs_matter::utils::futures::{select, Coalesce};
 use rs_matter::utils::init::{init, Init};
 use rs_matter::utils::storage::Vec;
@@ -206,16 +204,15 @@ impl State {
 /// Isolated as a separate struct to allow for `const fn` construction
 /// and static allocation.
 pub struct NimbleBtpGattContext {
-    state: Mutex<RefCell<State>, CriticalSectionRawMutex>,
+    state: Mutex<State, CriticalSectionRawMutex>,
     /// Whether the current outgoing indication is still awaiting the peer's acknowledgment. Kept
-    /// *outside* `state` (and its `RefCell`) on purpose: NimBLE can deliver `NotifyComplete`
-    /// synchronously from within `ble.indicate()`, which runs while `process_outgoing` holds
-    /// `state.borrow_mut()`. A separate (nestable) critical-section cell lets that re-entrant hook
-    /// clear it without re-borrowing `state` (which would panic with `BorrowMutError`).
-    out_nack: Mutex<Cell<bool>, CriticalSectionRawMutex>,
+    /// *outside* `state` on purpose: NimBLE can deliver `NotifyComplete` synchronously from
+    /// within `ble.indicate()`, which runs while `process_outgoing` holds `state`. A separate
+    /// mutex lets that re-entrant hook clear it without locking `state` again, which would panic.
+    out_nack: Mutex<bool, CriticalSectionRawMutex>,
     /// The attribute handles of the BTP characteristics, from the registration events. Outside of
     /// `state` for the same reason as `out_nack`.
-    handles: Mutex<Cell<BtpHandles>, CriticalSectionRawMutex>,
+    handles: Mutex<BtpHandles, CriticalSectionRawMutex>,
     /// A signal used to awake the `process_incoming()` loop as there might be incoming data (c1 writes) to process.
     notify_process_incoming: Signal<Option<()>, CriticalSectionRawMutex>,
     /// A signal used to awake the `process_outgoing()` loop as there might be outgoing data (c2
@@ -229,9 +226,9 @@ impl NimbleBtpGattContext {
     #[inline(always)]
     pub const fn new() -> Self {
         Self {
-            state: Mutex::new(RefCell::new(State::new())),
-            out_nack: Mutex::new(Cell::new(false)),
-            handles: Mutex::new(Cell::new(BtpHandles::new())),
+            state: Mutex::new(State::new()),
+            out_nack: Mutex::new(false),
+            handles: Mutex::new(BtpHandles::new()),
             notify_process_incoming: Signal::new(None),
             notify_process_outgoing: Signal::new(None),
         }
@@ -241,9 +238,9 @@ impl NimbleBtpGattContext {
     #[allow(clippy::large_stack_frames)]
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            state <- Mutex::init(RefCell::init(State::init())),
-            out_nack: Mutex::new(Cell::new(false)),
-            handles: Mutex::new(Cell::new(BtpHandles::new())),
+            state <- Mutex::init(State::init()),
+            out_nack: Mutex::new(false),
+            handles: Mutex::new(BtpHandles::new()),
             notify_process_incoming <- Signal::init(None),
             notify_process_outgoing <- Signal::init(None),
         })
@@ -255,8 +252,6 @@ impl NimbleBtpGattContext {
     pub fn on_host_event(&self, event: HostEvent) {
         if matches!(event, HostEvent::Sync) {
             self.state.lock(|state| {
-                let mut state = state.borrow_mut();
-
                 // A host reset ends the advertising
                 state.advertising = false;
                 state.need_advertise = true;
@@ -281,12 +276,12 @@ impl NimbleBtpGattContext {
                 status,
             } => {
                 // The advertising has ended
-                self.state.lock(|s| s.borrow_mut().advertising = false);
+                self.state.lock(|s| s.advertising = false);
 
                 if status.is_err() {
                     warn!("BLE connection failed: {:?}", debug2format!(status));
                     // The attempt failed, so we have to advertise again.
-                    self.state.lock(|s| s.borrow_mut().need_advertise = true);
+                    self.state.lock(|s| s.need_advertise = true);
                     self.notify_process_outgoing.signal(());
                     return Ok(0);
                 }
@@ -297,8 +292,6 @@ impl NimbleBtpGattContext {
                 let mtu = att_mtu(conn_handle).ok();
 
                 self.state.lock(|state| {
-                    let mut state = state.borrow_mut();
-
                     state.conn_gen = state.conn_gen.wrapping_add(1);
                     state.in_data.clear();
                     state.out_data.clear();
@@ -318,8 +311,6 @@ impl NimbleBtpGattContext {
             }
             GapEvent::Disconnect { reason, .. } => {
                 self.state.lock(|state| {
-                    let mut state = state.borrow_mut();
-
                     state.connection = None;
                     state.in_data.clear();
                     state.out_data.clear();
@@ -336,7 +327,7 @@ impl NimbleBtpGattContext {
             }
             GapEvent::Mtu { value, .. } => {
                 self.state.lock(|state| {
-                    if let Some(conn) = state.borrow_mut().connection.as_mut() {
+                    if let Some(conn) = state.connection.as_mut() {
                         conn.mtu = Some(value);
                     }
                 });
@@ -380,8 +371,6 @@ impl NimbleBtpGattContext {
                 conn_handle, data, ..
             } => {
                 let result = self.state.lock(|state| {
-                    let mut state = state.borrow_mut();
-
                     match state.connection.as_ref() {
                         Some(conn) if conn.conn_handle == conn_handle => (),
                         // Not from the peer of the service
@@ -417,7 +406,7 @@ impl NimbleBtpGattContext {
                 ..
             } => {
                 self.state.lock(|state| {
-                    if let Some(conn) = state.borrow_mut().connection.as_mut() {
+                    if let Some(conn) = state.connection.as_mut() {
                         if conn.conn_handle == conn_handle {
                             conn.subscribed = cur_indicate;
                         }
@@ -442,7 +431,7 @@ impl NimbleBtpGattContext {
                 if indication && (status == BLE_HS_EDONE || status != 0) {
                     // `out_nack` lives *outside* `state`, so this can run re-entrantly from inside
                     // `ble.indicate()` (which is called while `process_outgoing` holds
-                    // `state.borrow_mut()`) without re-borrowing `state`.
+                    // `state`) without locking `state` again.
                     self.set_out_nack(false);
 
                     self.notify_process_outgoing.signal(());
@@ -455,8 +444,6 @@ impl NimbleBtpGattContext {
 
     pub(crate) fn reset(&self) {
         self.state.lock(|state| {
-            let mut state = state.borrow_mut();
-
             state.connection = None;
             state.btp_gen = None;
             state.in_data.clear();
@@ -481,20 +468,13 @@ impl NimbleBtpGattContext {
 
     /// The handle of the connection to the peer, if there is one.
     pub(crate) fn conn_handle(&self) -> Option<u16> {
-        self.state.lock(|state| {
-            state
-                .borrow()
-                .connection
-                .as_ref()
-                .map(|conn| conn.conn_handle)
-        })
+        self.state
+            .lock(|state| state.connection.as_ref().map(|conn| conn.conn_handle))
     }
 
     /// Whether a GAP event of the `Ble` host is one of the BTP connection.
     fn owns_gap_event(&self, event: &GapEvent<'_>) -> bool {
         self.state.lock(|state| {
-            let state = state.borrow();
-
             match event {
                 // NimBLE ends the advertising before it reports the connection which came from it
                 GapEvent::Connect { .. } => {
@@ -514,14 +494,12 @@ impl NimbleBtpGattContext {
 
     /// The attribute handles of the BTP characteristics.
     fn handles(&self) -> BtpHandles {
-        self.handles.lock(Cell::get)
+        self.handles.lock(|handles| *handles)
     }
 
     /// Record the value handle of the BTP characteristic `uuid`; `false` if it is none of them.
     fn set_handle(&self, uuid: &BleUuid, val_handle: u16) -> bool {
-        self.handles.lock(|cell| {
-            let mut handles = cell.get();
-
+        self.handles.lock(|handles| {
             let handle = if *uuid == BTP_C1_UUID {
                 &mut handles.c1
             } else if *uuid == BTP_C2_UUID {
@@ -533,18 +511,17 @@ impl NimbleBtpGattContext {
             };
 
             *handle = val_handle;
-            cell.set(handles);
 
             true
         })
     }
 
     fn out_nack(&self) -> bool {
-        self.out_nack.lock(|out_nack| out_nack.get())
+        self.out_nack.lock(|out_nack| *out_nack)
     }
 
     fn set_out_nack(&self, value: bool) {
-        self.out_nack.lock(|out_nack| out_nack.set(value));
+        self.out_nack.lock(|out_nack| *out_nack = value);
     }
 }
 
@@ -756,8 +733,6 @@ impl<'a, const N: usize> NimbleBtpGattService<'a, N> {
         context.reset();
 
         context.state.lock(|state| {
-            let mut state = state.borrow_mut();
-
             for byte in service_adv_data.iter() {
                 state
                     .adv_data
@@ -776,7 +751,7 @@ impl<'a, const N: usize> NimbleBtpGattService<'a, N> {
 
         // A host which is in sync already reports no `Sync` event
         if self.ble.synced() {
-            context.state.lock(|s| s.borrow_mut().need_advertise = true);
+            context.state.lock(|s| s.need_advertise = true);
         }
 
         // Dropped first, while the host runs still: its HCI pump carries the commands this sends
@@ -800,8 +775,6 @@ impl<'a, const N: usize> NimbleBtpGattService<'a, N> {
     async fn process_incoming(&self, btp: &Btp) -> Result<(), Error> {
         loop {
             let processed = self.context.state.lock(|state| {
-                let mut state = state.borrow_mut();
-
                 // Copy the connection out so the `in_data` borrows below are unambiguous.
                 let conn = state.connection.as_ref().map(|c| (c.mtu, c.peer));
 
@@ -835,7 +808,7 @@ impl<'a, const N: usize> NimbleBtpGattService<'a, N> {
             if self
                 .context
                 .state
-                .lock(|s| core::mem::take(&mut s.borrow_mut().need_advertise))
+                .lock(|s| core::mem::take(&mut s.need_advertise))
             {
                 if let Err(e) = self.advertise() {
                     error!("Cannot start advertising: {:?}", debug2format!(e));
@@ -843,7 +816,6 @@ impl<'a, const N: usize> NimbleBtpGattService<'a, N> {
             }
 
             let processed = self.context.state.lock(|state| {
-                let mut state = state.borrow_mut();
                 let state = &mut *state;
 
                 let (mtu, conn_handle) = match state.connection.as_ref() {
@@ -875,8 +847,8 @@ impl<'a, const N: usize> NimbleBtpGattService<'a, N> {
                 // Mark unacked *before* the send: NimBLE may deliver `NotifyComplete` synchronously
                 // from within `indicate`, and that hook clears `out_nack` - which must win, so it has
                 // to be set first. Because `out_nack` lives outside `state`, that re-entrant hook
-                // does not touch the `state` borrow we are still holding here, so `indicate` can be
-                // called in place - no copy of `out_data` out of the borrow, no bigger future.
+                // does not touch the `state` lock we are still holding here, so `indicate` can be
+                // called in place - no copy of `out_data` out of the lock, no bigger future.
                 self.context.set_out_nack(true);
 
                 match self
@@ -916,10 +888,7 @@ impl<'a, const N: usize> NimbleBtpGattService<'a, N> {
         // controller's public address where it has one, a random static one otherwise.
         let (_, own_addr_type) = ble.address().map_err(to_matter_err_ble)?;
 
-        let adv_data = self
-            .context
-            .state
-            .lock(|state| state.borrow().adv_data.clone());
+        let adv_data = self.context.state.lock(|state| state.adv_data.clone());
 
         ble.adv_set_data(&adv_data).map_err(to_matter_err_ble)?;
 
@@ -934,9 +903,7 @@ impl<'a, const N: usize> NimbleBtpGattService<'a, N> {
         ble.adv_start(own_addr_type, &params)
             .map_err(to_matter_err_ble)?;
 
-        self.context
-            .state
-            .lock(|s| s.borrow_mut().advertising = true);
+        self.context.state.lock(|s| s.advertising = true);
 
         info!("Advertising started");
 
@@ -980,9 +947,7 @@ impl<S> Drop for StopOnDrop<'_, S> {
         }
 
         // So that a connection of the user is not taken for one of the service
-        self.context
-            .state
-            .lock(|s| s.borrow_mut().advertising = false);
+        self.context.state.lock(|s| s.advertising = false);
 
         if let Some(conn_handle) = self.context.conn_handle() {
             // SAFETY: a plain NimBLE host call, like the ones `nimble-rs` wraps

@@ -1,5 +1,3 @@
-use core::cell::Cell;
-
 use cyw43::{Control, JoinAuth, JoinError, JoinOptions, ScanOptions};
 
 use crate::fmt::Bytes;
@@ -14,7 +12,7 @@ use crate::matter::dm::clusters::wifi_diag::{
 use crate::matter::dm::networks::NetChangeNotif;
 use crate::matter::error::{Error, ErrorCode};
 use crate::matter::tlv::Nullable;
-use crate::matter::utils::sync::blocking::Mutex;
+use crate::matter::utils::sync::blocking::CellMutex;
 use crate::matter::utils::sync::IfMutex;
 use crate::matter::utils::timers::{with_timeout, Duration, Timer};
 
@@ -25,9 +23,9 @@ const JOIN_RETRY_DELAY: Duration = Duration::from_millis(500);
 /// An adaptor from the `cyw43` Wifi controller API to the `rs-matter` Wifi controller API
 pub struct Cyw43WifiController<'a>(
     IfMutex<Control<'a>>,
-    Mutex<Cell<bool>>,
+    CellMutex<bool>,
     // The RSSI as of the last connection check, as `Control::get_rssi` is async
-    Mutex<Cell<Option<i8>>>,
+    CellMutex<Option<i8>>,
 );
 
 impl<'a> Cyw43WifiController<'a> {
@@ -38,8 +36,8 @@ impl<'a> Cyw43WifiController<'a> {
     pub const fn new(controller: Control<'a>) -> Self {
         Self(
             IfMutex::new(controller),
-            Mutex::new(Cell::new(false)),
-            Mutex::new(Cell::new(None)),
+            CellMutex::new(false),
+            CellMutex::new(None),
         )
     }
 }
@@ -105,15 +103,15 @@ impl NetCtl for Cyw43WifiController<'_> {
         let mut ctl = self.0.lock().await;
 
         ctl.leave().await;
-        self.1.lock(|connected| connected.set(false));
-        self.2.lock(|rssi| rssi.set(None));
+        self.1.lock(|connected| *connected = false);
+        self.2.lock(|rssi| *rssi = None);
         info!("Disconnected from current Wifi AP (if any)");
 
         join_with_retry(&mut ctl, ssid, pass).await?;
 
         self.1.lock(|connected| {
-            info!("Wifi state updated: {} -> {}", connected.get(), true);
-            connected.set(true)
+            info!("Wifi state updated: {} -> {}", *connected, true);
+            *connected = true
         });
 
         info!("Wifi connected");
@@ -131,24 +129,20 @@ impl NetChangeNotif for Cyw43WifiController<'_> {
 
             // TODO: Cyw43 Control does not have a way to check if we are connected or not
             // Need to upstream a way to check that or else we cannot detect Wifi disconnection events
-            let new_connected = self.1.lock(|connected| connected.get());
+            let new_connected = self.1.lock(|connected| *connected);
 
             let rssi = if new_connected {
                 Some(ctl.get_rssi().await.clamp(-120, 0) as i8)
             } else {
                 None
             };
-            self.2.lock(|cached| cached.set(rssi));
+            self.2.lock(|last| *last = rssi);
 
             self.1.lock(|connected| {
-                if connected.get() != new_connected {
-                    warn!(
-                        "Wifi state changed: {} -> {}",
-                        connected.get(),
-                        new_connected
-                    );
+                if *connected != new_connected {
+                    warn!("Wifi state changed: {} -> {}", *connected, new_connected);
 
-                    connected.set(new_connected);
+                    *connected = new_connected;
                     true
                 } else {
                     false
@@ -170,7 +164,7 @@ impl NetChangeNotif for Cyw43WifiController<'_> {
 
 impl WirelessDiag for Cyw43WifiController<'_> {
     fn connected(&self) -> Result<bool, Error> {
-        Ok(self.1.lock(|connected| connected.get()))
+        Ok(self.1.lock(|connected| *connected))
     }
 }
 
@@ -194,7 +188,7 @@ impl WifiDiag for Cyw43WifiController<'_> {
     fn rssi(&self) -> Result<Nullable<i8>, Error> {
         Ok(self
             .2
-            .lock(|rssi| rssi.get())
+            .lock(|rssi| *rssi)
             .map(Nullable::some)
             .unwrap_or(Nullable::none()))
     }

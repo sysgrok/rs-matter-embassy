@@ -7,7 +7,6 @@
 #![allow(clippy::useless_conversion)] // https://github.com/embassy-rs/trouble/issues/248
 #![allow(clippy::needless_borrows_for_generic_args)] // In latest trouble-host: ^^^^^^^^ help: change this to: `External`
 
-use core::cell::Cell;
 use core::fmt::Debug;
 use core::ops::Deref;
 use core::pin::pin;
@@ -22,7 +21,7 @@ use rs_matter::transport::network::BtAddr;
 use rs_matter::utils::futures::{select, Coalesce};
 use rs_matter::utils::init::{init, init_from_closure, Init};
 use rs_matter::utils::storage::Vec;
-use rs_matter::utils::sync::blocking::Mutex;
+use rs_matter::utils::sync::blocking::CellMutex;
 use rs_matter::utils::sync::{IfMutex, Notification};
 
 use trouble_host::att::{AttClient, AttReq, AttRsp};
@@ -126,7 +125,7 @@ impl Default for TroubleBtpGattContext {
 pub struct TroubleBtpGattServiceContext {
     ind_buf: IfMutex<Vec<u8, MAX_MTU_SIZE>>,
     /// The handle of the connection to the peer, while there is one
-    conn_handle: Mutex<Cell<Option<u16>>>,
+    conn_handle: CellMutex<Option<u16>>,
 }
 
 impl TroubleBtpGattServiceContext {
@@ -134,7 +133,7 @@ impl TroubleBtpGattServiceContext {
     pub const fn new() -> Self {
         Self {
             ind_buf: IfMutex::new(Vec::new()),
-            conn_handle: Mutex::new(Cell::new(None)),
+            conn_handle: CellMutex::new(None),
         }
     }
 
@@ -142,16 +141,16 @@ impl TroubleBtpGattServiceContext {
     pub fn init() -> impl Init<Self> {
         init!(Self {
             ind_buf <- IfMutex::init(Vec::init()),
-            conn_handle: Mutex::new(Cell::new(None)),
+            conn_handle: CellMutex::new(None),
         })
     }
 
     fn conn_handle(&self) -> Option<u16> {
-        self.conn_handle.lock(Cell::get)
+        self.conn_handle.lock(|conn_handle| *conn_handle)
     }
 
     fn set_conn_handle(&self, conn_handle: Option<u16>) {
-        self.conn_handle.lock(|cell| cell.set(conn_handle));
+        self.conn_handle.lock(|handle| *handle = conn_handle);
     }
 }
 
