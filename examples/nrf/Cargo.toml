@@ -56,16 +56,20 @@ openthread-driver-nrf = { git = "https://github.com/esp-rs/openthread" }
 # embassy-net on `main` runs on `xarxa`. Everything that hands it a driver has to come from
 # `main` as well, and so do the embassy crates they share types with, or that may be linked only
 # once (`embassy-time-driver`, `embassy-time-queue-utils`). `embassy-sync` too, so that the crates
-# from crates.io which use it (`rs-matter`, `openthread`, `esp-hal`) share one copy with them
-embassy-net = { git = "https://github.com/embassy-rs/embassy" }
-embassy-sync = { git = "https://github.com/embassy-rs/embassy" }
-embassy-time = { git = "https://github.com/embassy-rs/embassy" }
-embassy-time-driver = { git = "https://github.com/embassy-rs/embassy" }
-embassy-time-queue-utils = { git = "https://github.com/embassy-rs/embassy" }
-embassy-executor = { git = "https://github.com/embassy-rs/embassy" }
-embassy-hal-internal = { git = "https://github.com/embassy-rs/embassy" }
-embassy-embedded-hal = { git = "https://github.com/embassy-rs/embassy" }
-embassy-nrf = { git = "https://github.com/embassy-rs/embassy" }
+# from crates.io which use it (`rs-matter`, `openthread`, `esp-hal`) share one copy with them.
+#
+# TEMPORARY: pinned to the `main` commit just before embassy-rs/embassy#7835, which replaced the
+# EGU singletons with per-channel ones. `nrf-802154` 0.2 builds against embassy-nrf 0.11 and takes
+# `EGU0`, so it can only follow with the next embassy-nrf release
+embassy-net = { git = "https://github.com/embassy-rs/embassy", rev = "dcda4c85a0499e8cb1a3e0abebc5026f1151fba8" }
+embassy-sync = { git = "https://github.com/embassy-rs/embassy", rev = "dcda4c85a0499e8cb1a3e0abebc5026f1151fba8" }
+embassy-time = { git = "https://github.com/embassy-rs/embassy", rev = "dcda4c85a0499e8cb1a3e0abebc5026f1151fba8" }
+embassy-time-driver = { git = "https://github.com/embassy-rs/embassy", rev = "dcda4c85a0499e8cb1a3e0abebc5026f1151fba8" }
+embassy-time-queue-utils = { git = "https://github.com/embassy-rs/embassy", rev = "dcda4c85a0499e8cb1a3e0abebc5026f1151fba8" }
+embassy-executor = { git = "https://github.com/embassy-rs/embassy", rev = "dcda4c85a0499e8cb1a3e0abebc5026f1151fba8" }
+embassy-hal-internal = { git = "https://github.com/embassy-rs/embassy", rev = "dcda4c85a0499e8cb1a3e0abebc5026f1151fba8" }
+embassy-embedded-hal = { git = "https://github.com/embassy-rs/embassy", rev = "dcda4c85a0499e8cb1a3e0abebc5026f1151fba8" }
+embassy-nrf = { git = "https://github.com/embassy-rs/embassy", rev = "dcda4c85a0499e8cb1a3e0abebc5026f1151fba8" }
 
 [features]
 default = ["nrf52840", "trouble", "log-rtt", "csl"]
