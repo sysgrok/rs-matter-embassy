@@ -762,7 +762,13 @@ impl NetCtl for OtNetCtl<'_> {
             return Err(NetCtlError::Other(ErrorCode::InvalidAction.into()));
         };
 
-        const TIMEOUT_SECS: u64 = 20;
+        // Longer than OpenThread's restore of a role saved before a reboot (`NetworkInfo` is
+        // persisted): a node saved as Leader or Router sends up to 6 multicast Link Requests
+        // ~5 s apart and waits 2 s more (~35 s at worst) before it falls back to a normal
+        // attach. A shorter timeout disables Thread mid-restore, the next attempt starts the
+        // restore over, and a node that was once the Leader of a partition of its own never
+        // re-attaches.
+        const TIMEOUT_SECS: u64 = 60;
 
         let _ = self.0.enable_thread(false);
 
