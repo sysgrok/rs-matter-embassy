@@ -178,8 +178,7 @@ async fn main(_s: Spawner) {
 
     let mut weak_rand = crypto.weak_rand().unwrap();
 
-    // The factory EUI-64, so that the node keeps its SRP host (and hardware address) across
-    // reboots - the SRP key it registers with is persisted along with the rest.
+    // The factory EUI-64, so that the node keeps the same one across reboots.
     let ieee_eui64 = EspThreadRadio::ieee_eui64();
 
     // Allocate the Matter stack.
