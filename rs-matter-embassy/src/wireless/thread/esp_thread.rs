@@ -58,8 +58,9 @@ impl<'d> EspThreadRadio<'d> {
         let base = base.as_bytes();
         let ext = esp_hal::efuse::read_field_le::<[u8; 2]>(esp_hal::efuse::MAC_EXT);
 
+        // The eFuse holds the bytes in reverse, so ESP-IDF reads the second one first
         [
-            base[0], base[1], base[2], ext[0], ext[1], base[3], base[4], base[5],
+            base[0], base[1], base[2], ext[1], ext[0], base[3], base[4], base[5],
         ]
     }
 }
