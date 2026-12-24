@@ -766,12 +766,8 @@ impl NetCtl for OtNetCtl<'_> {
 
         let _ = self.0.enable_thread(false);
 
-        // NOTE: Printing the dataset is a security issue, but we do it for now for debugging purposes
-        // (i.e. for running some of the pseudo-eth examples the user needs the Thread network dataset)
-        info!(
-            "Connecting to Thread network, dataset: {:x}",
-            Bytes(dataset_tlv)
-        );
+        // Prints only the extended PAN ID: the dataset itself has the network key and the PSKc
+        info!("Connecting to Thread network {}", creds);
 
         self.0
             .set_active_dataset_tlv(dataset_tlv)
