@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [?.??.?] - ????-??-??
+* Fix: when connecting to a Thread network, the log has only its extended PAN ID, rather than the whole dataset with the network key
 * Breaking: `embassy-sync` 0.9, like `rs-matter` and `openthread`
 * New: `TroubleBtpGattService`: the BTP GATT peripheral of the `trouble` backend over a `trouble-host` stack which the user builds, e.g. to use the central role of the same BLE controller too
 * New: `NimbleBtpGattService`: the same for the `nimble` backend, over a `nimble-rs` host which the user builds; the user passes the events of the host to its `NimbleBtpGattContext` first
