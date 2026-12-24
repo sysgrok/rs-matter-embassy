@@ -49,10 +49,10 @@ impl<'d> EspThreadRadio<'d> {
     /// MAC's OUI, the two `MAC_EXT` eFuse bytes, then the base MAC's device bytes - e.g.
     /// `60:55:f9` + `ff:fe` + `f7:2c:a2`.
     ///
-    /// Stable across reboots, unlike a random one, so the SRP host name derived from it (and
-    /// the hardware address the node reports) stay the same - which is what a device that
-    /// deep-sleeps, and hence reboots, between wake-ups needs, or else every wake-up registers
-    /// a new host with the SRP server.
+    /// Stable across reboots, unlike a random one. OpenThread uses it as the factory-assigned
+    /// EUI-64, e.g. for the Joiner ID and in network diagnostics. The SRP host name and the
+    /// hardware address the node reports do not depend on it: they use the Thread extended
+    /// address, which is random and persisted with the OpenThread settings.
     pub fn ieee_eui64() -> [u8; 8] {
         let base = esp_hal::efuse::base_mac_address();
         let base = base.as_bytes();

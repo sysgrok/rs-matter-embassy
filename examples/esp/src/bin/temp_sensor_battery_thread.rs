@@ -223,8 +223,8 @@ async fn main(_s: Spawner) {
 
     let mut weak_rand = crypto.weak_rand().unwrap();
 
-    // The factory EUI-64: this device reboots on every wake-up, and a random one would register
-    // a new SRP host on each of them.
+    // The factory EUI-64: this device reboots on every wake-up, and a random one would change
+    // on each of them.
     let ieee_eui64 = EspThreadRadio::ieee_eui64();
 
     // Allocate the Matter stack.
